@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FotoWidgetReal</string>
+    <string name="widget_name">Foto de Álbum</string>
+    <string name="widget_label_2x2">Foto de Álbum 2×2</string>
+    <string name="widget_label_4x2">Foto de Álbum 4×2 (horizontal)</string>
+    <string name="widget_label_4x4">Foto de Álbum 4×4 (grande)</string>
+    <string name="widget_label_1x1">Foto de Álbum 1×1 (pequeño)</string>
+    <string name="widget_description">Muestra una foto al azar de los álbumes que elijas y la abre en tu Galería al tocarla.</string>
+    <string name="config_title">Configurar widget</string>
+    <string name="exclude_title">Fotos excluidas</string>
+    <string name="history_title">Últimas 10 fotos</string>
+    <string name="all_photos_album">Todas las fotos</string>
+    <string name="widget_placeholder_tap">Tocá para configurar</string>
+    <string name="widget_no_photos">Sin fotos disponibles</string>
+    <string name="widget_no_permission">Falta permiso de fotos</string>
+</resources>

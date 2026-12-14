@@ -1,0 +1,616 @@
+package com.damian.fotowidget
+
+import android.appwidget.AppWidgetManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.TypedValue
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.ImageView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
+
+class WidgetConfigActivity : AppCompatActivity() {
+
+    private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+    private lateinit var albumAdapter: AlbumAdapter
+
+    private var selectedAllPhotos: Boolean = true
+    private val selectedBucketIds = LinkedHashSet<String>()
+    private val excludedManual = LinkedHashSet<Long>()
+    private val excludedSimilar = LinkedHashSet<Long>()
+    private var selectedGalleryPackage: String = GalleryHelper.IN_APP_VIEWER
+
+    private lateinit var cardPermission: MaterialCardView
+    private lateinit var tvSelectedAlbum: TextView
+    private lateinit var rvAlbums: RecyclerView
+    private lateinit var tvExcludedSummary: TextView
+    private lateinit var btnExcludePhotos: MaterialButton
+    private lateinit var btnExcludeSimilar: MaterialButton
+    private lateinit var chipGroupInterval: ChipGroup
+    private lateinit var tilCustomMinutes: TextInputLayout
+    private lateinit var etCustomMinutes: TextInputEditText
+    private lateinit var cardAlignClock: MaterialCardView
+    private lateinit var switchAlignClock: MaterialSwitch
+    private lateinit var chipGroupGallery: ChipGroup
+    private lateinit var chipGroupFilter: ChipGroup
+    private lateinit var chipGroupRadius: ChipGroup
+    private lateinit var chipGroupScale: ChipGroup
+    private lateinit var chipGroupAspect: ChipGroup
+    private lateinit var btnPreview: MaterialButton
+    private lateinit var btnSave: MaterialButton
+
+    private val galleryOptions = ArrayList<GalleryOption>()
+    private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val requestPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            cardPermission.visibility = View.GONE
+            loadAlbums()
+        } else {
+            cardPermission.visibility = View.VISIBLE
+            Toast.makeText(this, "Sin permiso de fotos no se pueden leer los álbumes", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val excludePhotosLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val manual = result.data?.getLongArrayExtra(PhotoExcludeActivity.EXTRA_MANUAL_IDS) ?: LongArray(0)
+            val similar = result.data?.getLongArrayExtra(PhotoExcludeActivity.EXTRA_SIMILAR_IDS) ?: LongArray(0)
+            excludedManual.clear()
+            manual.forEach { excludedManual.add(it) }
+            excludedSimilar.clear()
+            similar.forEach { excludedSimilar.add(it) }
+            updateExcludedSummaryLabel()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setResult(RESULT_CANCELED)
+
+        appWidgetId = intent?.extras?.getInt(
+            AppWidgetManager.EXTRA_APPWIDGET_ID,
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
+
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            finish()
+            return
+        }
+
+        setContentView(R.layout.activity_widget_config)
+
+        val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
+        toolbar.setNavigationOnClickListener { finish() }
+
+        cardPermission = findViewById(R.id.card_permission)
+        tvSelectedAlbum = findViewById(R.id.tv_selected_album)
+        rvAlbums = findViewById(R.id.rv_albums)
+        tvExcludedSummary = findViewById(R.id.tv_excluded_summary)
+        btnExcludePhotos = findViewById(R.id.btn_exclude_photos)
+        btnExcludeSimilar = findViewById(R.id.btn_exclude_similar)
+        chipGroupInterval = findViewById(R.id.chip_group_interval)
+        tilCustomMinutes = findViewById(R.id.til_custom_minutes)
+        etCustomMinutes = findViewById(R.id.et_custom_minutes)
+        cardAlignClock = findViewById(R.id.card_align_clock)
+        switchAlignClock = findViewById(R.id.switch_align_clock)
+        chipGroupGallery = findViewById(R.id.chip_group_gallery)
+        chipGroupFilter = findViewById(R.id.chip_group_filter)
+        chipGroupRadius = findViewById(R.id.chip_group_radius)
+        chipGroupScale = findViewById(R.id.chip_group_scale)
+        chipGroupAspect = findViewById(R.id.chip_group_aspect)
+        btnPreview = findViewById(R.id.btn_preview_widget)
+        btnSave = findViewById(R.id.btn_save_widget)
+
+        selectedGalleryPackage = WidgetPrefs.getLastGalleryPackage(this)
+
+        albumAdapter = AlbumAdapter { allPhotos, bucketIds, _ ->
+            selectedAllPhotos = allPhotos
+            selectedBucketIds.clear()
+            selectedBucketIds.addAll(bucketIds)
+            val summary = albumAdapter.buildSelectionSummary()
+            val count = albumAdapter.getSelectedPhotoCount()
+            tvSelectedAlbum.text = "Seleccionado: $summary ($count fotos)"
+            updateExcludedSummaryLabel()
+        }
+        rvAlbums.layoutManager = LinearLayoutManager(this)
+        rvAlbums.adapter = albumAdapter
+
+        findViewById<MaterialButton>(R.id.btn_grant_permission).setOnClickListener {
+            requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
+        }
+
+        btnExcludePhotos.setOnClickListener {
+            if (!AlbumRepository.hasPhotoPermission(this)) {
+                requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
+                return@setOnClickListener
+            }
+            val intent = Intent(this, PhotoExcludeActivity::class.java).apply {
+                putExtra(PhotoExcludeActivity.EXTRA_ALL_PHOTOS, selectedAllPhotos)
+                putStringArrayListExtra(PhotoExcludeActivity.EXTRA_BUCKET_IDS, ArrayList(selectedBucketIds))
+                putExtra(PhotoExcludeActivity.EXTRA_MANUAL_IDS, excludedManual.toLongArray())
+                putExtra(PhotoExcludeActivity.EXTRA_SIMILAR_IDS, excludedSimilar.toLongArray())
+            }
+            excludePhotosLauncher.launch(intent)
+        }
+
+        btnExcludeSimilar.setOnClickListener { runSimilarDetection() }
+
+        chipGroupInterval.setOnCheckedStateChangeListener { _, checkedIds ->
+            val checked = checkedIds.firstOrNull()
+            tilCustomMinutes.visibility = if (checked == R.id.chip_custom) View.VISIBLE else View.GONE
+            cardAlignClock.visibility = if (checked == R.id.chip_manual) View.GONE else View.VISIBLE
+        }
+
+        cardAlignClock.setOnClickListener {
+            switchAlignClock.isChecked = !switchAlignClock.isChecked
+        }
+
+        if (WidgetPrefs.isConfigured(this, appWidgetId)) {
+            restoreExistingConfig(WidgetPrefs.getConfig(this, appWidgetId))
+        }
+
+        populateGalleryChips()
+        updateExcludedSummaryLabel()
+
+        btnPreview.setOnClickListener { showWidgetPreviewDialog() }
+        btnSave.setOnClickListener { saveAndFinish() }
+
+        if (AlbumRepository.hasPhotoPermission(this)) {
+            cardPermission.visibility = View.GONE
+            loadAlbums()
+        } else {
+            cardPermission.visibility = View.VISIBLE
+            requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        mainHandler.removeCallbacksAndMessages(null)
+        bgExecutor.shutdownNow()
+        if (::albumAdapter.isInitialized) {
+            albumAdapter.release()
+        }
+    }
+
+    private fun populateGalleryChips() {
+        galleryOptions.clear()
+        galleryOptions.addAll(GalleryHelper.getAvailableGalleries(this))
+        chipGroupGallery.removeAllViews()
+
+        val validSelection = galleryOptions.any { it.packageName == selectedGalleryPackage }
+        if (!validSelection) {
+            selectedGalleryPackage = GalleryHelper.IN_APP_VIEWER
+        }
+
+        galleryOptions.forEach { option ->
+            val chip = Chip(this, null, com.google.android.material.R.attr.chipStyle).apply {
+                id = View.generateViewId()
+                text = option.label
+                isCheckable = true
+                isClickable = true
+                tag = option.packageName
+                isChecked = option.packageName == selectedGalleryPackage
+            }
+            chipGroupGallery.addView(chip)
+        }
+
+        chipGroupGallery.setOnCheckedStateChangeListener { group, checkedIds ->
+            val checkedId = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            val chip = group.findViewById<Chip>(checkedId)
+            selectedGalleryPackage = (chip?.tag as? String) ?: GalleryHelper.IN_APP_VIEWER
+        }
+    }
+
+    private fun restoreExistingConfig(cfg: WidgetConfig) {
+        selectedAllPhotos = cfg.allPhotos
+        selectedBucketIds.clear()
+        selectedBucketIds.addAll(cfg.bucketIds)
+        excludedManual.clear()
+        excludedManual.addAll(cfg.excludedManualIds)
+        excludedSimilar.clear()
+        excludedSimilar.addAll(cfg.excludedSimilarIds)
+        selectedGalleryPackage = cfg.galleryPackage
+
+        tvSelectedAlbum.text = "Seleccionado: ${cfg.albumSummary}"
+        switchAlignClock.isChecked = cfg.alignToClock
+
+        when (cfg.intervalMinutes) {
+            5 -> chipGroupInterval.check(R.id.chip_5m)
+            15 -> chipGroupInterval.check(R.id.chip_15m)
+            30 -> chipGroupInterval.check(R.id.chip_30m)
+            60 -> chipGroupInterval.check(R.id.chip_60m)
+            360 -> chipGroupInterval.check(R.id.chip_360m)
+            0 -> {
+                chipGroupInterval.check(R.id.chip_manual)
+                cardAlignClock.visibility = View.GONE
+            }
+            else -> {
+                chipGroupInterval.check(R.id.chip_custom)
+                tilCustomMinutes.visibility = View.VISIBLE
+                etCustomMinutes.setText(cfg.intervalMinutes.toString())
+            }
+        }
+
+        when (cfg.filterMode) {
+            PhotoFilterMode.NONE -> chipGroupFilter.check(R.id.chip_filter_none)
+            PhotoFilterMode.POLAROID -> chipGroupFilter.check(R.id.chip_filter_polaroid)
+            PhotoFilterMode.BULGE_05 -> chipGroupFilter.check(R.id.chip_filter_bulge)
+            PhotoFilterMode.SKULL_BW -> chipGroupFilter.check(R.id.chip_filter_skull)
+        }
+
+        when (cfg.aspectMode) {
+            AspectMode.FIT -> chipGroupAspect.check(R.id.chip_aspect_fit)
+            AspectMode.SQUARE -> chipGroupAspect.check(R.id.chip_aspect_1_1)
+            AspectMode.LANDSCAPE_43 -> chipGroupAspect.check(R.id.chip_aspect_4_3)
+            AspectMode.WIDE_169 -> chipGroupAspect.check(R.id.chip_aspect_16_9)
+            AspectMode.PORTRAIT_34 -> chipGroupAspect.check(R.id.chip_aspect_3_4)
+        }
+
+        when {
+            cfg.cornerRadiusDp <= 0 -> chipGroupRadius.check(R.id.chip_radius_0)
+            cfg.cornerRadiusDp <= 14 -> chipGroupRadius.check(R.id.chip_radius_12)
+            cfg.cornerRadiusDp <= 24 -> chipGroupRadius.check(R.id.chip_radius_20)
+            else -> chipGroupRadius.check(R.id.chip_radius_30)
+        }
+
+        if (cfg.fitCenter) {
+            chipGroupScale.check(R.id.chip_scale_fit)
+        } else {
+            chipGroupScale.check(R.id.chip_scale_crop)
+        }
+    }
+
+    private fun updateExcludedSummaryLabel() {
+        val manual = excludedManual.size
+        val similar = excludedSimilar.size
+        tvExcludedSummary.text = when {
+            manual == 0 && similar == 0 -> "Ninguna foto excluida"
+            else -> "$manual manualmente · $similar por similitud"
+        }
+        // "Excluir repetidas" queda deshabilitado una vez usado (se reactiva al incluirlas de nuevo)
+        btnExcludeSimilar.isEnabled = excludedSimilar.isEmpty()
+    }
+
+    private fun loadAlbums() {
+        val ctx = applicationContext
+        bgExecutor.execute {
+            val albums = AlbumRepository.getAlbums(ctx)
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (albums.isEmpty()) {
+                    tvSelectedAlbum.text = "No se encontraron fotos en el dispositivo"
+                } else {
+                    albumAdapter.submitList(albums, selectedAllPhotos, selectedBucketIds)
+                }
+            }
+        }
+    }
+
+    private fun runSimilarDetection() {
+        if (!AlbumRepository.hasPhotoPermission(this)) {
+            requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
+            return
+        }
+        val allPhotos = albumAdapter.isAllPhotosSelected()
+        val buckets = albumAdapter.getSelectedBucketIds()
+        val manual = excludedManual.toSet()
+        val appCtx = applicationContext
+        val cancelled = AtomicBoolean(false)
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Buscando fotos repetidas")
+            .setMessage("Preparando...")
+            .setCancelable(false)
+            .setNegativeButton("Cancelar") { _, _ -> cancelled.set(true) }
+            .create()
+        dialog.show()
+
+        bgExecutor.execute {
+            val ids = AlbumRepository.getPhotoIdsForSelection(appCtx, allPhotos, buckets)
+                .filter { it !in manual }
+            val result = SimilarPhotoDetector.findSimilar(
+                context = appCtx,
+                ids = ids,
+                onProgress = { done, total ->
+                    mainHandler.post {
+                        if (dialog.isShowing) dialog.setMessage("Analizando $done / $total fotos...")
+                    }
+                },
+                isCancelled = { cancelled.get() || isFinishing }
+            )
+            mainHandler.post {
+                if (dialog.isShowing) dialog.dismiss()
+                if (isFinishing || isDestroyed) return@post
+                when {
+                    result == null -> Toast.makeText(this, "Búsqueda cancelada", Toast.LENGTH_SHORT).show()
+                    result.isEmpty() -> Toast.makeText(
+                        this,
+                        "No encontré fotos repetidas en esta selección",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    else -> {
+                        excludedSimilar.clear()
+                        excludedSimilar.addAll(result)
+                        updateExcludedSummaryLabel()
+                        Toast.makeText(
+                            this,
+                            "${result.size} fotos parecidas excluidas (se guardan al tocar Guardar widget)",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showWidgetPreviewDialog() {
+        if (!AlbumRepository.hasPhotoPermission(this)) {
+            Toast.makeText(this, "Primero concedé el permiso de fotos", Toast.LENGTH_SHORT).show()
+            requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
+            return
+        }
+
+        val dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_widget_preview, null)
+        val tvSummary = dialogView.findViewById<TextView>(R.id.tv_preview_summary)
+        val chipGroupSize = dialogView.findViewById<ChipGroup>(R.id.chip_group_preview_size)
+        val ivPreview = dialogView.findViewById<ImageView>(R.id.iv_preview_bitmap)
+        val tvLoading = dialogView.findViewById<TextView>(R.id.tv_preview_loading)
+        val btnAnother = dialogView.findViewById<MaterialButton>(R.id.btn_preview_another)
+        val btnClose = dialogView.findViewById<MaterialButton>(R.id.btn_preview_close)
+
+        val filterMode = resolveFilterMode()
+        val aspectMode = resolveAspectMode()
+        val cornerDp = resolveCornerRadiusDp()
+        val fitCenter = chipGroupScale.checkedChipId == R.id.chip_scale_fit
+        val allPhotos = albumAdapter.isAllPhotosSelected()
+        val buckets = albumAdapter.getSelectedBucketIds()
+        val exclusions = (excludedManual + excludedSimilar).toSet()
+
+        val scaleDesc = if (fitCenter) "Foto completa" else "Llenar widget"
+        tvSummary.text = "$scaleDesc · ${aspectMode.label} · Bordes ${cornerDp}dp · Filtro: ${filterMode.label}"
+
+        val existingCfg = WidgetPrefs.getConfig(this, appWidgetId)
+        var currentPreviewMediaId = existingCfg.currentMediaId
+        var lastRenderedBitmap: Bitmap? = null
+        var dialogDismissed = false
+
+        fun resolveTargetSizePx(): Pair<Int, Int> {
+            val density = resources.displayMetrics.density
+            return when (chipGroupSize.checkedChipId) {
+                R.id.chip_prev_2x2 -> Pair((200 * density).roundToInt(), (200 * density).roundToInt())
+                R.id.chip_prev_4x2 -> Pair((360 * density).roundToInt(), (180 * density).roundToInt())
+                R.id.chip_prev_2x3 -> Pair((180 * density).roundToInt(), (290 * density).roundToInt())
+                else -> PhotoWidgetProvider.getWidgetSizePx(
+                    this,
+                    AppWidgetManager.getInstance(this),
+                    appWidgetId
+                )
+            }
+        }
+
+        fun renderPreviewAsync(pickDifferentPhoto: Boolean) {
+            if (bgExecutor.isShutdown) return
+            tvLoading.text = "Generando preview..."
+            tvLoading.visibility = View.VISIBLE
+            val (wPx, hPx) = resolveTargetSizePx()
+            val radiusPx = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                cornerDp.toFloat(),
+                resources.displayMetrics
+            )
+            val appCtx = applicationContext
+
+            bgExecutor.execute {
+                val allowedIds = AlbumRepository.getPhotoIdsForSelection(appCtx, allPhotos, buckets)
+                    .filter { it !in exclusions }
+
+                if (allowedIds.isEmpty()) {
+                    mainHandler.post {
+                        if (dialogDismissed || isFinishing || isDestroyed) return@post
+                        tvLoading.text = "No hay fotos disponibles con esta selección"
+                        tvLoading.visibility = View.VISIBLE
+                        ivPreview.setImageDrawable(null)
+                    }
+                    return@execute
+                }
+
+                val targetId = if (!pickDifferentPhoto && currentPreviewMediaId in allowedIds) {
+                    currentPreviewMediaId
+                } else {
+                    val pool = allowedIds.filter { it != currentPreviewMediaId }.ifEmpty { allowedIds }
+                    pool.random()
+                }
+                currentPreviewMediaId = targetId
+
+                val dateMs = if (filterMode.hasPolaroid) {
+                    AlbumRepository.getPhotoDateMillis(appCtx, targetId)
+                } else {
+                    0L
+                }
+
+                val bmp = ImageUtils.loadWidgetBitmap(
+                    context = appCtx,
+                    mediaId = targetId,
+                    targetWidthPx = wPx,
+                    targetHeightPx = hPx,
+                    cornerRadiusPx = radiusPx,
+                    fitCenter = fitCenter,
+                    filterMode = filterMode,
+                    photoDateMillis = dateMs,
+                    aspectRatio = aspectMode.ratio
+                )
+
+                mainHandler.post {
+                    if (dialogDismissed || isFinishing || isDestroyed) {
+                        bmp?.recycle()
+                        return@post
+                    }
+                    tvLoading.visibility = View.GONE
+                    val old = lastRenderedBitmap
+                    lastRenderedBitmap = bmp
+                    ivPreview.setImageBitmap(bmp)
+                    if (old != null && old != bmp && !old.isRecycled) {
+                        old.recycle()
+                    }
+                }
+            }
+        }
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setView(dialogView)
+            .setOnDismissListener {
+                dialogDismissed = true
+                ivPreview.setImageDrawable(null)
+                val old = lastRenderedBitmap
+                lastRenderedBitmap = null
+                if (old != null && !old.isRecycled) {
+                    old.recycle()
+                }
+            }
+            .create()
+
+        chipGroupSize.setOnCheckedStateChangeListener { _, _ ->
+            renderPreviewAsync(pickDifferentPhoto = false)
+        }
+        btnAnother.setOnClickListener {
+            renderPreviewAsync(pickDifferentPhoto = true)
+        }
+        btnClose.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        dialog.show()
+        renderPreviewAsync(pickDifferentPhoto = false)
+    }
+
+    private fun resolveIntervalMinutes(): Int? {
+        return when (chipGroupInterval.checkedChipId) {
+            R.id.chip_5m -> 5
+            R.id.chip_15m -> 15
+            R.id.chip_30m -> 30
+            R.id.chip_60m -> 60
+            R.id.chip_360m -> 360
+            R.id.chip_manual -> 0
+            R.id.chip_custom -> {
+                val parsed = etCustomMinutes.text?.toString()?.trim()?.toIntOrNull()
+                if (parsed == null || parsed < 1) {
+                    tilCustomMinutes.error = "Ingresá un número de 1 o más minutos"
+                    null
+                } else {
+                    tilCustomMinutes.error = null
+                    parsed
+                }
+            }
+            else -> 5
+        }
+    }
+
+    private fun resolveFilterMode(): PhotoFilterMode {
+        return when (chipGroupFilter.checkedChipId) {
+            R.id.chip_filter_polaroid -> PhotoFilterMode.POLAROID
+            R.id.chip_filter_bulge -> PhotoFilterMode.BULGE_05
+            R.id.chip_filter_skull -> PhotoFilterMode.SKULL_BW
+            else -> PhotoFilterMode.NONE
+        }
+    }
+
+    private fun resolveAspectMode(): AspectMode {
+        return when (chipGroupAspect.checkedChipId) {
+            R.id.chip_aspect_1_1 -> AspectMode.SQUARE
+            R.id.chip_aspect_4_3 -> AspectMode.LANDSCAPE_43
+            R.id.chip_aspect_16_9 -> AspectMode.WIDE_169
+            R.id.chip_aspect_3_4 -> AspectMode.PORTRAIT_34
+            else -> AspectMode.FIT
+        }
+    }
+
+    private fun resolveCornerRadiusDp(): Int {
+        return when (chipGroupRadius.checkedChipId) {
+            R.id.chip_radius_0 -> 0
+            R.id.chip_radius_12 -> 12
+            R.id.chip_radius_30 -> 30
+            else -> 20
+        }
+    }
+
+    private fun saveAndFinish() {
+        if (!AlbumRepository.hasPhotoPermission(this)) {
+            Toast.makeText(this, "Primero concedé el permiso de fotos", Toast.LENGTH_SHORT).show()
+            requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
+            return
+        }
+
+        val intervalMinutes = resolveIntervalMinutes() ?: return
+        val alignToClock = intervalMinutes > 0 && switchAlignClock.isChecked
+        val filterMode = resolveFilterMode()
+        val aspectMode = resolveAspectMode()
+        val cornerRadiusDp = resolveCornerRadiusDp()
+        val fitCenter = chipGroupScale.checkedChipId == R.id.chip_scale_fit
+
+        val finalAllPhotos = albumAdapter.isAllPhotosSelected()
+        val finalBuckets = albumAdapter.getSelectedBucketIds()
+        val albumSummary = albumAdapter.buildSelectionSummary()
+
+        val prevConfig = WidgetPrefs.getConfig(this, appWidgetId)
+        val allExcluded = excludedManual + excludedSimilar
+        val selectionChanged = !WidgetPrefs.isConfigured(this, appWidgetId) ||
+            prevConfig.allPhotos != finalAllPhotos ||
+            prevConfig.bucketIds != finalBuckets ||
+            prevConfig.currentMediaId in allExcluded
+
+        WidgetPrefs.saveConfig(
+            context = this,
+            widgetId = appWidgetId,
+            allPhotos = finalAllPhotos,
+            bucketIds = finalBuckets,
+            albumSummary = albumSummary,
+            excludedManualIds = excludedManual.toSet(),
+            excludedSimilarIds = excludedSimilar.toSet(),
+            intervalMinutes = intervalMinutes,
+            alignToClock = alignToClock,
+            cornerRadiusDp = cornerRadiusDp,
+            fitCenter = fitCenter,
+            aspectMode = aspectMode,
+            filterMode = filterMode,
+            galleryPackage = selectedGalleryPackage
+        )
+
+        PhotoWidgetProvider.triggerUpdateAsync(
+            context = this,
+            appWidgetId = appWidgetId,
+            pickNewPhoto = selectionChanged || prevConfig.currentMediaId <= 0L,
+            isFreshReset = true
+        )
+
+        val resultValue = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+        setResult(RESULT_OK, resultValue)
+        finish()
+    }
+}
