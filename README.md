@@ -15,7 +15,7 @@ https://github.com/user-attachments/assets/12501b77-37ea-4bad-a880-d2ad8e045353
 - Ahorro de batería: no rota fotos con el celular bloqueado y se actualiza al desbloquear.
 
 ## Instalación
-1. Bajá [FotoWidgetReal.apk](FotoWidgetReal.apk) de este repositorio e instalalo en tu celular (permitir "instalar apps de esta fuente").
+1. Bajá `FotoWidgetReal.apk` de este repositorio e instalalo en tu celular (permitir "instalar apps de esta fuente").
 2. Si Play Protect avisa por ser una app que no viene de Play Store, tocá **Más detalles → Instalar de todos modos**.
 3. Para actualizar, instalá el APK nuevo encima: conserva tus widgets y configuración.
 
