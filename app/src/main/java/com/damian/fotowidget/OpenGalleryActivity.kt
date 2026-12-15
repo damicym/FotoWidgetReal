@@ -45,6 +45,7 @@ class OpenGalleryActivity : AppCompatActivity() {
             Toast.makeText(this, "No se pudo abrir la foto", Toast.LENGTH_SHORT).show()
         }
 
+        PhotoWidgetProvider.ensureScheduleAliveOnTapAsync(applicationContext, widgetId)
         finish()
     }
 

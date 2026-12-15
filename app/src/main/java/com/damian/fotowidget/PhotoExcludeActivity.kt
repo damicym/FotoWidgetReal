@@ -1,6 +1,7 @@
 package com.damian.fotowidget
 
 import android.app.Dialog
+import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
@@ -14,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
@@ -25,7 +27,8 @@ import java.util.concurrent.Executors
 /**
  * Panel de fotos del widget dividido en secciones minimizables:
  * excluidas manualmente, excluidas por similitud y fotos activas.
- * El orden de las secciones queda fijo mientras el panel está abierto para que la lista no salte.
+ * - Autoguardado instantáneo en cada cambio (sin botón "Aplicar selección").
+ * - Barra de scroll rápida con fecha y años independiente por cada sección que no entra entera en pantalla.
  */
 class PhotoExcludeActivity : AppCompatActivity() {
 
@@ -40,8 +43,11 @@ class PhotoExcludeActivity : AppCompatActivity() {
         data class Photo(val id: Long) : Row()
     }
 
+    private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+
     private lateinit var tvCounter: TextView
     private lateinit var rvPhotos: RecyclerView
+    private lateinit var fastScroller: SectionDateFastScrollerView
     private lateinit var adapter: SectionedAdapter
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
@@ -50,6 +56,7 @@ class PhotoExcludeActivity : AppCompatActivity() {
     private val thumbCache = LruCache<Long, Bitmap>(120)
 
     private val allPhotoIds = ArrayList<Long>()
+    private val dateById = HashMap<Long, Long>()
     private val manualSet = LinkedHashSet<Long>()
     private val similarSet = LinkedHashSet<Long>()
 
@@ -64,11 +71,15 @@ class PhotoExcludeActivity : AppCompatActivity() {
 
         tvCounter = findViewById(R.id.tv_exclude_counter)
         rvPhotos = findViewById(R.id.rv_photos_exclude)
+        fastScroller = findViewById(R.id.fast_scroller_sections)
 
+        appWidgetId = intent.getIntExtra(EXTRA_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
         val allPhotos = intent.getBooleanExtra(EXTRA_ALL_PHOTOS, true)
         val bucketList = intent.getStringArrayListExtra(EXTRA_BUCKET_IDS) ?: arrayListOf()
         (intent.getLongArrayExtra(EXTRA_MANUAL_IDS) ?: LongArray(0)).forEach { manualSet.add(it) }
         (intent.getLongArrayExtra(EXTRA_SIMILAR_IDS) ?: LongArray(0)).forEach { similarSet.add(it) }
+
+        syncResultIntent()
 
         adapter = SectionedAdapter()
         val glm = GridLayoutManager(this, 3)
@@ -80,11 +91,13 @@ class PhotoExcludeActivity : AppCompatActivity() {
         rvPhotos.layoutManager = glm
         rvPhotos.itemAnimator = null
         rvPhotos.adapter = adapter
+        fastScroller.attachToRecyclerView(rvPhotos)
 
         findViewById<MaterialButton>(R.id.btn_clear_excluded).setOnClickListener {
             if (manualSet.isNotEmpty() || similarSet.isNotEmpty()) {
                 manualSet.clear()
                 similarSet.clear()
+                autoPersistChanges()
                 refreshAll()
             }
         }
@@ -97,45 +110,39 @@ class PhotoExcludeActivity : AppCompatActivity() {
                     changed = true
                 }
             }
-            if (changed) refreshAll()
+            if (changed) {
+                autoPersistChanges()
+                refreshAll()
+            }
         }
 
-        findViewById<MaterialButton>(R.id.btn_cancel_exclude).setOnClickListener {
-            setResult(RESULT_CANCELED)
-            finish()
+        findViewById<MaterialButton>(R.id.btn_back_exclude).setOnClickListener {
+            handleBackExit()
         }
 
-        findViewById<MaterialButton>(R.id.btn_apply_exclude).setOnClickListener {
-            val excludedInSelection = allPhotoIds.count { it in manualSet || it in similarSet }
-            if (allPhotoIds.isNotEmpty() && excludedInSelection >= allPhotoIds.size) {
-                Toast.makeText(
-                    this,
-                    "Dejá al menos 1 foto sin excluir para que el widget pueda mostrarla",
-                    Toast.LENGTH_LONG
-                ).show()
-                return@setOnClickListener
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                handleBackExit()
             }
-            val result = Intent().apply {
-                putExtra(EXTRA_MANUAL_IDS, manualSet.toLongArray())
-                putExtra(EXTRA_SIMILAR_IDS, similarSet.toLongArray())
-            }
-            setResult(RESULT_OK, result)
-            finish()
-        }
+        })
 
         val appCtx = applicationContext
         val bucketSet = bucketList.toSet()
         bgExecutor.execute {
-            val ids = AlbumRepository.getPhotoIdsForSelection(appCtx, allPhotos, bucketSet)
+            val entries = AlbumRepository.getPhotosWithDatesForSelection(appCtx, allPhotos, bucketSet)
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
                 allPhotoIds.clear()
-                allPhotoIds.addAll(ids)
+                dateById.clear()
+                for (e in entries) {
+                    allPhotoIds.add(e.mediaId)
+                    dateById[e.mediaId] = e.dateMillis
+                }
 
                 // Secciones fijas según cómo estaban las fotos al abrir el panel
-                val manualMembers = ids.filter { it in manualSet }.toMutableList()
-                val similarMembers = ids.filter { it in similarSet && it !in manualSet }.toMutableList()
-                val activeMembers = ids.filter { it !in manualSet && it !in similarSet }.toMutableList()
+                val manualMembers = allPhotoIds.filter { it in manualSet }.toMutableList()
+                val similarMembers = allPhotoIds.filter { it in similarSet && it !in manualSet }.toMutableList()
+                val activeMembers = allPhotoIds.filter { it !in manualSet && it !in similarSet }.toMutableList()
                 members[Section.MANUAL] = manualMembers
                 members[Section.SIMILAR] = similarMembers
                 members[Section.ACTIVE] = activeMembers
@@ -149,21 +156,81 @@ class PhotoExcludeActivity : AppCompatActivity() {
         }
     }
 
+    private fun handleBackExit() {
+        val excludedInSelection = allPhotoIds.count { it in manualSet || it in similarSet }
+        if (allPhotoIds.isNotEmpty() && excludedInSelection >= allPhotoIds.size) {
+            Toast.makeText(
+                this,
+                "Dejá al menos 1 foto incluida para que el widget pueda mostrarla",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        autoPersistChanges()
+        finish()
+    }
+
+    private fun syncResultIntent() {
+        val result = Intent().apply {
+            putExtra(EXTRA_MANUAL_IDS, manualSet.toLongArray())
+            putExtra(EXTRA_SIMILAR_IDS, similarSet.toLongArray())
+        }
+        setResult(RESULT_OK, result)
+    }
+
+    private fun autoPersistChanges() {
+        val excludedInSelection = allPhotoIds.count { it in manualSet || it in similarSet }
+        val hasAtLeastOneActive = allPhotoIds.isEmpty() || excludedInSelection < allPhotoIds.size
+        if (!hasAtLeastOneActive) return
+
+        syncResultIntent()
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID && WidgetPrefs.isConfigured(this, appWidgetId)) {
+            WidgetPrefs.saveExclusions(this, appWidgetId, manualSet.toSet(), similarSet.toSet())
+        }
+    }
+
     private fun rebuildRows() {
         rows.clear()
+        val scrollerData = ArrayList<SectionDateFastScrollerView.SectionInput>()
+
         for (section in Section.values()) {
             val list = members[section] ?: continue
             if (list.isEmpty()) continue
+            val headerPos = rows.size
             rows.add(Row.Header(section))
+            val isScrollableSection = (section == Section.ACTIVE)
             if (section !in collapsed) {
-                list.forEach { rows.add(Row.Photo(it)) }
+                val sectionEntries = ArrayList<PhotoEntryWithDate>(list.size)
+                for (id in list) {
+                    rows.add(Row.Photo(id))
+                    sectionEntries.add(PhotoEntryWithDate(id, dateById[id] ?: 0L))
+                }
+                scrollerData.add(
+                    SectionDateFastScrollerView.SectionInput(
+                        id = section.ordinal,
+                        scrollable = isScrollableSection,
+                        headerAdapterPos = headerPos,
+                        entries = sectionEntries
+                    )
+                )
+            } else {
+                scrollerData.add(
+                    SectionDateFastScrollerView.SectionInput(
+                        id = section.ordinal,
+                        scrollable = false,
+                        headerAdapterPos = headerPos,
+                        entries = emptyList()
+                    )
+                )
             }
         }
+        fastScroller.submitSections(scrollerData)
     }
 
     private fun refreshAll() {
         adapter.notifyDataSetChanged()
         updateCounterText()
+        fastScroller.invalidate()
     }
 
     private fun sectionCount(section: Section): Int {
@@ -230,6 +297,7 @@ class PhotoExcludeActivity : AppCompatActivity() {
                 manualSet.add(id)
             }
         }
+        autoPersistChanges()
         refreshAll()
     }
 
@@ -295,6 +363,7 @@ class PhotoExcludeActivity : AppCompatActivity() {
                             similarSet.removeAll(sectionItems.toSet())
                             similarSet.clear()
                         }
+                        autoPersistChanges()
                         refreshAll()
                     }
                 }
@@ -315,7 +384,6 @@ class PhotoExcludeActivity : AppCompatActivity() {
                 val isExcluded = isManual || isSimilar
                 overlay.visibility = if (isExcluded) View.VISIBLE else View.GONE
                 label.text = if (isSimilar) "SIMILAR" else "EXCLUIDA"
-                // Tilde verde = incluida, cruz roja = excluida (tocar el ícono alterna)
                 toggleIcon.text = if (isExcluded) "✕" else "✓"
                 toggleIcon.setBackgroundResource(
                     if (isExcluded) R.drawable.bg_badge_excluded else R.drawable.bg_badge_included
@@ -353,6 +421,7 @@ class PhotoExcludeActivity : AppCompatActivity() {
     }
 
     companion object {
+        const val EXTRA_WIDGET_ID = "extra_widget_id"
         const val EXTRA_ALL_PHOTOS = "extra_all_photos"
         const val EXTRA_BUCKET_IDS = "extra_bucket_ids"
         const val EXTRA_MANUAL_IDS = "extra_manual_ids"

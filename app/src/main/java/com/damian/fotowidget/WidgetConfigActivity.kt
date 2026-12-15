@@ -14,6 +14,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.MaterialToolbar
@@ -40,6 +41,10 @@ class WidgetConfigActivity : AppCompatActivity() {
     private val excludedSimilar = LinkedHashSet<Long>()
     private var selectedGalleryPackage: String = GalleryHelper.IN_APP_VIEWER
 
+    private var isRestoringUi: Boolean = false
+    private var isGalleryExpanded: Boolean = false
+    private var albumsLoadedOnce: Boolean = false
+
     private lateinit var cardPermission: MaterialCardView
     private lateinit var tvSelectedAlbum: TextView
     private lateinit var rvAlbums: RecyclerView
@@ -57,7 +62,7 @@ class WidgetConfigActivity : AppCompatActivity() {
     private lateinit var chipGroupScale: ChipGroup
     private lateinit var chipGroupAspect: ChipGroup
     private lateinit var btnPreview: MaterialButton
-    private lateinit var btnSave: MaterialButton
+    private lateinit var btnDone: MaterialButton
 
     private val galleryOptions = ArrayList<GalleryOption>()
     private val bgExecutor = Executors.newSingleThreadExecutor()
@@ -78,20 +83,36 @@ class WidgetConfigActivity : AppCompatActivity() {
     private val excludePhotosLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == RESULT_OK) {
-            val manual = result.data?.getLongArrayExtra(PhotoExcludeActivity.EXTRA_MANUAL_IDS) ?: LongArray(0)
-            val similar = result.data?.getLongArrayExtra(PhotoExcludeActivity.EXTRA_SIMILAR_IDS) ?: LongArray(0)
-            excludedManual.clear()
-            manual.forEach { excludedManual.add(it) }
-            excludedSimilar.clear()
-            similar.forEach { excludedSimilar.add(it) }
+        if (result.resultCode == RESULT_OK || result.data != null) {
+            val data = result.data
+            if (data != null) {
+                val manual = data.getLongArrayExtra(PhotoExcludeActivity.EXTRA_MANUAL_IDS) ?: LongArray(0)
+                val similar = data.getLongArrayExtra(PhotoExcludeActivity.EXTRA_SIMILAR_IDS) ?: LongArray(0)
+                excludedManual.clear()
+                manual.forEach { excludedManual.add(it) }
+                excludedSimilar.clear()
+                similar.forEach { excludedSimilar.add(it) }
+            } else if (WidgetPrefs.isConfigured(this, appWidgetId)) {
+                val fresh = WidgetPrefs.getConfig(this, appWidgetId)
+                excludedManual.clear()
+                excludedManual.addAll(fresh.excludedManualIds)
+                excludedSimilar.clear()
+                excludedSimilar.addAll(fresh.excludedSimilarIds)
+            }
             updateExcludedSummaryLabel()
+            autoSaveConfig(reason = SaveReason.SELECTION_OR_EXCLUSION)
         }
+    }
+
+    private enum class SaveReason {
+        INITIAL_DEFAULT,
+        SELECTION_OR_EXCLUSION,
+        TIMING,
+        STYLE_OR_GALLERY
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setResult(RESULT_CANCELED)
 
         appWidgetId = intent?.extras?.getInt(
             AppWidgetManager.EXTRA_APPWIDGET_ID,
@@ -99,14 +120,21 @@ class WidgetConfigActivity : AppCompatActivity() {
         ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
 
         if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            setResult(RESULT_CANCELED)
             finish()
             return
         }
 
+        // Como todo se guarda automáticamente, el resultado para el launcher siempre es RESULT_OK
+        setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
+
         setContentView(R.layout.activity_widget_config)
 
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
-        toolbar.setNavigationOnClickListener { finish() }
+        toolbar.setNavigationOnClickListener {
+            autoSaveConfig(reason = SaveReason.STYLE_OR_GALLERY)
+            finish()
+        }
 
         cardPermission = findViewById(R.id.card_permission)
         tvSelectedAlbum = findViewById(R.id.tv_selected_album)
@@ -125,7 +153,7 @@ class WidgetConfigActivity : AppCompatActivity() {
         chipGroupScale = findViewById(R.id.chip_group_scale)
         chipGroupAspect = findViewById(R.id.chip_group_aspect)
         btnPreview = findViewById(R.id.btn_preview_widget)
-        btnSave = findViewById(R.id.btn_save_widget)
+        btnDone = findViewById(R.id.btn_done_widget)
 
         selectedGalleryPackage = WidgetPrefs.getLastGalleryPackage(this)
 
@@ -137,6 +165,9 @@ class WidgetConfigActivity : AppCompatActivity() {
             val count = albumAdapter.getSelectedPhotoCount()
             tvSelectedAlbum.text = "Seleccionado: $summary ($count fotos)"
             updateExcludedSummaryLabel()
+            if (!isRestoringUi) {
+                autoSaveConfig(reason = SaveReason.SELECTION_OR_EXCLUSION)
+            }
         }
         rvAlbums.layoutManager = LinearLayoutManager(this)
         rvAlbums.adapter = albumAdapter
@@ -151,6 +182,7 @@ class WidgetConfigActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             val intent = Intent(this, PhotoExcludeActivity::class.java).apply {
+                putExtra(PhotoExcludeActivity.EXTRA_WIDGET_ID, appWidgetId)
                 putExtra(PhotoExcludeActivity.EXTRA_ALL_PHOTOS, selectedAllPhotos)
                 putStringArrayListExtra(PhotoExcludeActivity.EXTRA_BUCKET_IDS, ArrayList(selectedBucketIds))
                 putExtra(PhotoExcludeActivity.EXTRA_MANUAL_IDS, excludedManual.toLongArray())
@@ -161,32 +193,89 @@ class WidgetConfigActivity : AppCompatActivity() {
 
         btnExcludeSimilar.setOnClickListener { runSimilarDetection() }
 
+        isRestoringUi = true
+        if (WidgetPrefs.isConfigured(this, appWidgetId)) {
+            restoreExistingConfig(WidgetPrefs.getConfig(this, appWidgetId))
+        }
+        galleryOptions.clear()
+        galleryOptions.addAll(GalleryHelper.getAvailableGalleries(this))
+        if (galleryOptions.none { it.packageName == selectedGalleryPackage }) {
+            selectedGalleryPackage = GalleryHelper.IN_APP_VIEWER
+        }
+        renderGalleryChips()
+        updateExcludedSummaryLabel()
+        isRestoringUi = false
+
+        // Listeners de autoguardado instantáneo en todos los controles
         chipGroupInterval.setOnCheckedStateChangeListener { _, checkedIds ->
             val checked = checkedIds.firstOrNull()
             tilCustomMinutes.visibility = if (checked == R.id.chip_custom) View.VISIBLE else View.GONE
             cardAlignClock.visibility = if (checked == R.id.chip_manual) View.GONE else View.VISIBLE
+            if (!isRestoringUi) {
+                autoSaveConfig(reason = SaveReason.TIMING)
+            }
+        }
+
+        etCustomMinutes.doAfterTextChanged {
+            if (!isRestoringUi && chipGroupInterval.checkedChipId == R.id.chip_custom) {
+                val parsed = it?.toString()?.trim()?.toIntOrNull()
+                if (parsed != null && parsed >= 1) {
+                    tilCustomMinutes.error = null
+                    autoSaveConfig(reason = SaveReason.TIMING)
+                }
+            }
         }
 
         cardAlignClock.setOnClickListener {
             switchAlignClock.isChecked = !switchAlignClock.isChecked
         }
-
-        if (WidgetPrefs.isConfigured(this, appWidgetId)) {
-            restoreExistingConfig(WidgetPrefs.getConfig(this, appWidgetId))
+        switchAlignClock.setOnCheckedChangeListener { _, _ ->
+            if (!isRestoringUi) {
+                autoSaveConfig(reason = SaveReason.TIMING)
+            }
         }
 
-        populateGalleryChips()
-        updateExcludedSummaryLabel()
+        val styleChangeListener = ChipGroup.OnCheckedStateChangeListener { _, _ ->
+            if (!isRestoringUi) {
+                autoSaveConfig(reason = SaveReason.STYLE_OR_GALLERY)
+            }
+        }
+        chipGroupFilter.setOnCheckedStateChangeListener(styleChangeListener)
+        chipGroupRadius.setOnCheckedStateChangeListener(styleChangeListener)
+        chipGroupScale.setOnCheckedStateChangeListener(styleChangeListener)
+        chipGroupAspect.setOnCheckedStateChangeListener(styleChangeListener)
 
         btnPreview.setOnClickListener { showWidgetPreviewDialog() }
-        btnSave.setOnClickListener { saveAndFinish() }
+        btnDone.setOnClickListener {
+            if (!AlbumRepository.hasPhotoPermission(this)) {
+                Toast.makeText(this, "Primero concedé el permiso de fotos", Toast.LENGTH_SHORT).show()
+                requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
+                return@setOnClickListener
+            }
+            if (chipGroupInterval.checkedChipId == R.id.chip_custom && resolveIntervalMinutes(showError = true) == null) {
+                return@setOnClickListener
+            }
+            autoSaveConfig(reason = SaveReason.STYLE_OR_GALLERY)
+            setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
+            finish()
+        }
 
         if (AlbumRepository.hasPhotoPermission(this)) {
             cardPermission.visibility = View.GONE
+            if (!WidgetPrefs.isConfigured(this, appWidgetId)) {
+                autoSaveConfig(reason = SaveReason.INITIAL_DEFAULT)
+            }
             loadAlbums()
         } else {
             cardPermission.visibility = View.VISIBLE
             requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (AlbumRepository.hasPhotoPermission(this) && !WidgetPrefs.isConfigured(this, appWidgetId)) {
+            autoSaveConfig(reason = SaveReason.INITIAL_DEFAULT)
         }
     }
 
@@ -199,17 +288,39 @@ class WidgetConfigActivity : AppCompatActivity() {
         }
     }
 
-    private fun populateGalleryChips() {
-        galleryOptions.clear()
-        galleryOptions.addAll(GalleryHelper.getAvailableGalleries(this))
+    /**
+     * Muestra siempre las opciones principales (Visor de la app, Preguntar siempre, Galería Xiaomi /
+     * Samsung y Google Fotos — o las primeras 4 disponibles), más cualquier otra app que esté
+     * seleccionada actualmente. El resto queda colapsado tras un chip "+ N más ▾".
+     */
+    private fun renderGalleryChips() {
+        val prevRestoring = isRestoringUi
+        isRestoringUi = true
+        chipGroupGallery.setOnCheckedStateChangeListener(null)
         chipGroupGallery.removeAllViews()
 
-        val validSelection = galleryOptions.any { it.packageName == selectedGalleryPackage }
-        if (!validSelection) {
-            selectedGalleryPackage = GalleryHelper.IN_APP_VIEWER
+        val primarySet = LinkedHashSet<GalleryOption>()
+        galleryOptions.filter { GalleryHelper.isPrimaryOption(it.packageName) }.forEach { primarySet.add(it) }
+        if (primarySet.size < 4) {
+            for (opt in galleryOptions) {
+                primarySet.add(opt)
+                if (primarySet.size >= 4) break
+            }
         }
 
-        galleryOptions.forEach { option ->
+        // Si el usuario eligió una app secundaria, pasa automáticamente al grupo principal visible
+        galleryOptions.firstOrNull { it.packageName == selectedGalleryPackage }?.let { primarySet.add(it) }
+
+        val hiddenExtras = galleryOptions.filter { it !in primarySet }
+        val visibleOptions = if (isGalleryExpanded || hiddenExtras.isEmpty()) {
+            val allOrdered = ArrayList<GalleryOption>(primarySet)
+            allOrdered.addAll(hiddenExtras)
+            allOrdered
+        } else {
+            ArrayList(primarySet)
+        }
+
+        for (option in visibleOptions) {
             val chip = Chip(this, null, com.google.android.material.R.attr.chipStyle).apply {
                 id = View.generateViewId()
                 text = option.label
@@ -221,11 +332,33 @@ class WidgetConfigActivity : AppCompatActivity() {
             chipGroupGallery.addView(chip)
         }
 
+        if (hiddenExtras.isNotEmpty()) {
+            val toggleChip = Chip(this, null, com.google.android.material.R.attr.chipStyle).apply {
+                id = View.generateViewId()
+                text = if (isGalleryExpanded) "Mostrar menos ▴" else "Más opciones (${hiddenExtras.size}) ▾"
+                isCheckable = false
+                isClickable = true
+                setOnClickListener {
+                    isGalleryExpanded = !isGalleryExpanded
+                    renderGalleryChips()
+                }
+            }
+            chipGroupGallery.addView(toggleChip)
+        }
+
         chipGroupGallery.setOnCheckedStateChangeListener { group, checkedIds ->
             val checkedId = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
             val chip = group.findViewById<Chip>(checkedId)
-            selectedGalleryPackage = (chip?.tag as? String) ?: GalleryHelper.IN_APP_VIEWER
+            val chosenPkg = (chip?.tag as? String) ?: return@setOnCheckedStateChangeListener
+            if (chosenPkg != selectedGalleryPackage) {
+                selectedGalleryPackage = chosenPkg
+                if (!isGalleryExpanded) {
+                    renderGalleryChips()
+                }
+                autoSaveConfig(reason = SaveReason.STYLE_OR_GALLERY)
+            }
         }
+        isRestoringUi = prevRestoring
     }
 
     private fun restoreExistingConfig(cfg: WidgetConfig) {
@@ -294,7 +427,6 @@ class WidgetConfigActivity : AppCompatActivity() {
             manual == 0 && similar == 0 -> "Ninguna foto excluida"
             else -> "$manual manualmente · $similar por similitud"
         }
-        // "Excluir repetidas" queda deshabilitado una vez usado (se reactiva al incluirlas de nuevo)
         btnExcludeSimilar.isEnabled = excludedSimilar.isEmpty()
     }
 
@@ -307,7 +439,13 @@ class WidgetConfigActivity : AppCompatActivity() {
                 if (albums.isEmpty()) {
                     tvSelectedAlbum.text = "No se encontraron fotos en el dispositivo"
                 } else {
+                    isRestoringUi = true
                     albumAdapter.submitList(albums, selectedAllPhotos, selectedBucketIds)
+                    albumsLoadedOnce = true
+                    isRestoringUi = false
+                    if (!WidgetPrefs.isConfigured(this, appWidgetId)) {
+                        autoSaveConfig(reason = SaveReason.INITIAL_DEFAULT)
+                    }
                 }
             }
         }
@@ -318,8 +456,8 @@ class WidgetConfigActivity : AppCompatActivity() {
             requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
             return
         }
-        val allPhotos = albumAdapter.isAllPhotosSelected()
-        val buckets = albumAdapter.getSelectedBucketIds()
+        val allPhotos = if (albumsLoadedOnce) albumAdapter.isAllPhotosSelected() else selectedAllPhotos
+        val buckets = if (albumsLoadedOnce) albumAdapter.getSelectedBucketIds() else selectedBucketIds.toSet()
         val manual = excludedManual.toSet()
         val appCtx = applicationContext
         val cancelled = AtomicBoolean(false)
@@ -359,9 +497,10 @@ class WidgetConfigActivity : AppCompatActivity() {
                         excludedSimilar.clear()
                         excludedSimilar.addAll(result)
                         updateExcludedSummaryLabel()
+                        autoSaveConfig(reason = SaveReason.SELECTION_OR_EXCLUSION)
                         Toast.makeText(
                             this,
-                            "${result.size} fotos parecidas excluidas (se guardan al tocar Guardar widget)",
+                            "${result.size} fotos parecidas excluidas y guardadas",
                             Toast.LENGTH_LONG
                         ).show()
                     }
@@ -389,8 +528,8 @@ class WidgetConfigActivity : AppCompatActivity() {
         val aspectMode = resolveAspectMode()
         val cornerDp = resolveCornerRadiusDp()
         val fitCenter = chipGroupScale.checkedChipId == R.id.chip_scale_fit
-        val allPhotos = albumAdapter.isAllPhotosSelected()
-        val buckets = albumAdapter.getSelectedBucketIds()
+        val allPhotos = if (albumsLoadedOnce) albumAdapter.isAllPhotosSelected() else selectedAllPhotos
+        val buckets = if (albumsLoadedOnce) albumAdapter.getSelectedBucketIds() else selectedBucketIds.toSet()
         val exclusions = (excludedManual + excludedSimilar).toSet()
 
         val scaleDesc = if (fitCenter) "Foto completa" else "Llenar widget"
@@ -510,7 +649,7 @@ class WidgetConfigActivity : AppCompatActivity() {
         renderPreviewAsync(pickDifferentPhoto = false)
     }
 
-    private fun resolveIntervalMinutes(): Int? {
+    private fun resolveIntervalMinutes(showError: Boolean = true): Int? {
         return when (chipGroupInterval.checkedChipId) {
             R.id.chip_5m -> 5
             R.id.chip_15m -> 15
@@ -521,7 +660,7 @@ class WidgetConfigActivity : AppCompatActivity() {
             R.id.chip_custom -> {
                 val parsed = etCustomMinutes.text?.toString()?.trim()?.toIntOrNull()
                 if (parsed == null || parsed < 1) {
-                    tilCustomMinutes.error = "Ingresá un número de 1 o más minutos"
+                    if (showError) tilCustomMinutes.error = "Ingresá un número de 1 o más minutos"
                     null
                 } else {
                     tilCustomMinutes.error = null
@@ -560,30 +699,42 @@ class WidgetConfigActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveAndFinish() {
-        if (!AlbumRepository.hasPhotoPermission(this)) {
-            Toast.makeText(this, "Primero concedé el permiso de fotos", Toast.LENGTH_SHORT).show()
-            requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
-            return
-        }
+    private fun autoSaveConfig(reason: SaveReason) {
+        if (!AlbumRepository.hasPhotoPermission(this)) return
 
-        val intervalMinutes = resolveIntervalMinutes() ?: return
+        val wasConfiguredBefore = WidgetPrefs.isConfigured(this, appWidgetId)
+        val prevConfig = WidgetPrefs.getConfig(this, appWidgetId)
+        val intervalMinutes = resolveIntervalMinutes(showError = false)
+            ?: if (wasConfiguredBefore) prevConfig.intervalMinutes else 5
         val alignToClock = intervalMinutes > 0 && switchAlignClock.isChecked
         val filterMode = resolveFilterMode()
         val aspectMode = resolveAspectMode()
         val cornerRadiusDp = resolveCornerRadiusDp()
         val fitCenter = chipGroupScale.checkedChipId == R.id.chip_scale_fit
 
-        val finalAllPhotos = albumAdapter.isAllPhotosSelected()
-        val finalBuckets = albumAdapter.getSelectedBucketIds()
-        val albumSummary = albumAdapter.buildSelectionSummary()
+        val finalAllPhotos: Boolean
+        val finalBuckets: Set<String>
+        val albumSummary: String
+        if (albumsLoadedOnce) {
+            finalAllPhotos = albumAdapter.isAllPhotosSelected()
+            finalBuckets = albumAdapter.getSelectedBucketIds()
+            albumSummary = albumAdapter.buildSelectionSummary()
+        } else {
+            finalAllPhotos = selectedAllPhotos
+            finalBuckets = selectedBucketIds.toSet()
+            albumSummary = if (wasConfiguredBefore) prevConfig.albumSummary else "Todas las fotos"
+        }
 
-        val prevConfig = WidgetPrefs.getConfig(this, appWidgetId)
         val allExcluded = excludedManual + excludedSimilar
-        val selectionChanged = !WidgetPrefs.isConfigured(this, appWidgetId) ||
+        val needNewPhoto = !wasConfiguredBefore ||
+            prevConfig.currentMediaId <= 0L ||
             prevConfig.allPhotos != finalAllPhotos ||
             prevConfig.bucketIds != finalBuckets ||
             prevConfig.currentMediaId in allExcluded
+
+        val timingChanged = !wasConfiguredBefore ||
+            prevConfig.intervalMinutes != intervalMinutes ||
+            prevConfig.alignToClock != alignToClock
 
         WidgetPrefs.saveConfig(
             context = this,
@@ -602,15 +753,15 @@ class WidgetConfigActivity : AppCompatActivity() {
             galleryPackage = selectedGalleryPackage
         )
 
+        val shouldReschedule = reason == SaveReason.INITIAL_DEFAULT || reason == SaveReason.TIMING || timingChanged
         PhotoWidgetProvider.triggerUpdateAsync(
             context = this,
             appWidgetId = appWidgetId,
-            pickNewPhoto = selectionChanged || prevConfig.currentMediaId <= 0L,
-            isFreshReset = true
+            pickNewPhoto = needNewPhoto,
+            isFreshReset = shouldReschedule,
+            reschedule = shouldReschedule
         )
 
-        val resultValue = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-        setResult(RESULT_OK, resultValue)
-        finish()
+        setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
     }
 }

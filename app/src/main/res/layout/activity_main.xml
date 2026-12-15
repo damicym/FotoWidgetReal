@@ -320,10 +320,25 @@
             android:textColor="?android:attr/textColorSecondary" />
 
         <TextView
-            android:id="@+id/tv_app_version"
+            android:id="@+id/tv_github_star"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingVertical="8dp"
+            android:text="¿Te gusta FotoWidgetReal? Ponele una estrella en Github!"
+            android:textAppearance="?attr/textAppearanceBodySmall"
+            android:textColor="?attr/colorPrimary"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_app_version"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
             android:layout_marginBottom="16dp"
             android:gravity="center"
             android:textAppearance="?attr/textAppearanceBodySmall"

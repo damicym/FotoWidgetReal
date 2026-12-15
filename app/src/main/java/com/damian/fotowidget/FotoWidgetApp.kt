@@ -14,6 +14,11 @@ class FotoWidgetApp : Application() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
             when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    // Al apagar pantalla cancelamos solo los Handlers en RAM; la alarma WAKEUP exacta
+                    // queda armada para hacer la única actualización en segundo plano durante el bloqueo.
+                    WidgetScheduler.clearLiveTimers()
+                }
                 Intent.ACTION_SCREEN_ON -> {
                     PhotoWidgetProvider.onScreenTurnedOn(context.applicationContext)
                 }
@@ -32,6 +37,7 @@ class FotoWidgetApp : Application() {
     override fun onCreate() {
         super.onCreate()
         val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_TIME_TICK)

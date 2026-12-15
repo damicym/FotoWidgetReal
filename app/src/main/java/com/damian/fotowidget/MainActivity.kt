@@ -86,6 +86,14 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.tv_app_version).text =
             "FotoWidgetReal · versión ${getAppVersionName()}"
 
+        findViewById<TextView>(R.id.tv_github_star).setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/damicym/FotoWidgetReal")))
+            } catch (_: Exception) {
+                Toast.makeText(this, "No se pudo abrir el navegador", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         findViewById<MaterialButton>(R.id.btn_add_widget).setOnClickListener {
             requestPinWidget()
         }
@@ -115,6 +123,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        PhotoWidgetProvider.onDeviceUnlocked(applicationContext)
         refreshStatusAndWidgets()
     }
 

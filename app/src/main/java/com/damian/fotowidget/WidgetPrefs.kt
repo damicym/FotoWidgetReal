@@ -136,6 +136,20 @@ object WidgetPrefs {
             .commit()
     }
 
+    /** Guarda las listas de exclusión manual y por similitud directamente (autoguardado). */
+    fun saveExclusions(
+        context: Context,
+        widgetId: Int,
+        excludedManualIds: Set<Long>,
+        excludedSimilarIds: Set<Long>
+    ) {
+        if (widgetId <= 0) return
+        prefs(context).edit()
+            .putString("w_${widgetId}_excluded_ids", excludedManualIds.joinToString(","))
+            .putString("w_${widgetId}_excluded_similar_ids", excludedSimilarIds.joinToString(","))
+            .commit()
+    }
+
     /** Excluye una foto manualmente (usado por el botón "Excluir" del visor). */
     fun addExcludedPhoto(context: Context, widgetId: Int, mediaId: Long) {
         val cfg = getConfig(context, widgetId)
@@ -240,7 +254,7 @@ object WidgetPrefs {
     fun saveNextScheduled(context: Context, widgetId: Int, nextTriggerMillis: Long) {
         prefs(context).edit()
             .putLong("w_${widgetId}_next_scheduled", nextTriggerMillis)
-            .apply()
+            .commit()
     }
 
     fun isPreUpdatedWhileLocked(context: Context, widgetId: Int): Boolean {
@@ -250,7 +264,7 @@ object WidgetPrefs {
     fun setPreUpdatedWhileLocked(context: Context, widgetId: Int, value: Boolean) {
         prefs(context).edit()
             .putBoolean("w_${widgetId}_pre_updated_locked", value)
-            .apply()
+            .commit()
     }
 
     fun clearAllPreUpdatedFlags(context: Context, widgetIds: IntArray) {
@@ -258,7 +272,7 @@ object WidgetPrefs {
         widgetIds.forEach { id ->
             editor.putBoolean("w_${id}_pre_updated_locked", false)
         }
-        editor.apply()
+        editor.commit()
     }
 
     fun getRecentIds(context: Context, widgetId: Int): List<Long> {

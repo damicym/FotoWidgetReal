@@ -26,6 +26,11 @@ data class PhotoItem(
         get() = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId)
 }
 
+data class PhotoEntryWithDate(
+    val mediaId: Long,
+    val dateMillis: Long
+)
+
 data class PhotoDetails(
     val mediaId: Long,
     val displayName: String,
@@ -48,6 +53,24 @@ object AlbumRepository {
     // Cláusula SQL estricta para excluir cualquier video o archivo sin MIME de imagen real
     private const val STRICT_IMAGE_WHERE =
         "(${MediaStore.Images.Media.MIME_TYPE} LIKE 'image/%' AND ${MediaStore.Images.Media.MIME_TYPE} NOT LIKE 'video/%')"
+
+    private data class SelectionCacheKey(val allPhotos: Boolean, val bucketIds: Set<String>)
+    private data class SelectionCacheValue(val generationOrWindow: Long, val entries: List<PhotoEntryWithDate>)
+
+    @Volatile
+    private var selectionCache: Pair<SelectionCacheKey, SelectionCacheValue>? = null
+
+    private fun currentMediaGenerationToken(context: Context): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                MediaStore.getGeneration(context, MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } catch (_: Exception) {
+                System.currentTimeMillis() / 20_000L
+            }
+        } else {
+            System.currentTimeMillis() / 20_000L
+        }
+    }
 
     fun requiredPhotoPermission(): String {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -171,34 +194,57 @@ object AlbumRepository {
 
     /**
      * Devuelve la lista liviana de IDs de fotos (sin videos) para uno o varios álbumes combinados,
-     * ordenadas de más reciente a más antigua.
+     * ordenadas de más reciente a más antigua, usando caché validada contra MediaStore.getGeneration
+     * para que las rotaciones sean instantáneas y detecten fotos nuevas al momento.
      */
     fun getPhotoIdsForSelection(
         context: Context,
         allPhotos: Boolean,
         bucketIds: Set<String>
     ): List<Long> {
+        return getPhotosWithDatesForSelection(context, allPhotos, bucketIds).map { it.mediaId }
+    }
+
+    /**
+     * Devuelve los IDs y fecha real (ms) de cada foto de la selección en una sola consulta rápida.
+     */
+    fun getPhotosWithDatesForSelection(
+        context: Context,
+        allPhotos: Boolean,
+        bucketIds: Set<String>
+    ): List<PhotoEntryWithDate> {
         if (!hasPhotoPermission(context)) return emptyList()
+
+        val cleanBuckets = if (allPhotos) emptySet() else bucketIds.toSet()
+        val cacheKey = SelectionCacheKey(allPhotos || cleanBuckets.isEmpty(), cleanBuckets)
+        val genToken = currentMediaGenerationToken(context)
+        selectionCache?.let { (k, v) ->
+            if (k == cacheKey && v.generationOrWindow == genToken) {
+                return v.entries
+            }
+        }
 
         val projection = arrayOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.MIME_TYPE,
-            MediaStore.Images.Media.DISPLAY_NAME
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.DATE_MODIFIED
         )
 
         val selection: String
         val selectionArgs: Array<String>?
-        if (!allPhotos && bucketIds.isNotEmpty()) {
-            val placeholders = bucketIds.joinToString(",") { "?" }
+        if (!allPhotos && cleanBuckets.isNotEmpty()) {
+            val placeholders = cleanBuckets.joinToString(",") { "?" }
             selection = "$STRICT_IMAGE_WHERE AND ${MediaStore.Images.Media.BUCKET_ID} IN ($placeholders)"
-            selectionArgs = bucketIds.toTypedArray()
+            selectionArgs = cleanBuckets.toTypedArray()
         } else {
             selection = STRICT_IMAGE_WHERE
             selectionArgs = null
         }
 
         val sortOrder = "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
-        val ids = ArrayList<Long>()
+        val entries = ArrayList<PhotoEntryWithDate>()
 
         try {
             context.contentResolver.query(
@@ -211,19 +257,26 @@ object AlbumRepository {
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                val takenCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+                val modCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
 
                 while (cursor.moveToNext()) {
                     if (!isStrictImage(cursor.getString(mimeCol), cursor.getString(nameCol))) {
                         continue
                     }
-                    ids.add(cursor.getLong(idCol))
+                    val id = cursor.getLong(idCol)
+                    val taken = if (takenCol >= 0 && !cursor.isNull(takenCol)) cursor.getLong(takenCol) else 0L
+                    val mod = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol) * 1000L else 0L
+                    val dateMs = if (taken > 100_000_000_000L) taken else mod
+                    entries.add(PhotoEntryWithDate(id, dateMs))
                 }
             }
         } catch (_: Exception) {
             return emptyList()
         }
 
-        return ids
+        selectionCache = cacheKey to SelectionCacheValue(genToken, entries)
+        return entries
     }
 
     /**

@@ -50,7 +50,7 @@ open class PhotoWidgetProvider : AppWidgetProvider() {
                         try {
                             WidgetPrefs.setPreUpdatedWhileLocked(appCtx, appWidgetId, false)
                             updateWidgetSync(appCtx, appWidgetId, pickNewPhoto = true)
-                            WidgetScheduler.scheduleNext(appCtx, appWidgetId, isFreshReset = true)
+                            WidgetScheduler.scheduleNext(appCtx, appWidgetId, isInitialSetup = true)
                         } finally {
                             pendingResult.finish()
                         }
@@ -85,35 +85,19 @@ open class PhotoWidgetProvider : AppWidgetProvider() {
                     }
 
                     val config = WidgetPrefs.getConfig(appCtx, widgetId)
-                    val hasNoPhotoYet = config.currentMediaId <= 0L
+                    val state = buildRotationState(appCtx, widgetId, config)
+                    val lockedOrOff = !interactive || locked
 
-                    // Si la pantalla está apagada y ya tiene una foto cargada, no rotamos en oscuro
-                    if (!interactive && !hasNoPhotoYet) {
-                        continue
-                    }
-
-                    val isOverdue = when {
-                        hasNoPhotoYet -> true
-                        config.intervalMinutes <= 0 -> false
-                        config.nextScheduledMillis > 0L -> now >= config.nextScheduledMillis
-                        else -> (now - config.lastUpdatedMillis) >= config.intervalMinutes * 60_000L
-                    }
-
-                    if (locked && !hasNoPhotoYet) {
-                        // Pantalla encendida pero aún en pantalla de bloqueo: pre-actualizar solo 1 vez si estaba vencido
-                        if (isOverdue && !WidgetPrefs.isPreUpdatedWhileLocked(appCtx, widgetId)) {
-                            WidgetPrefs.setPreUpdatedWhileLocked(appCtx, widgetId, true)
-                            updateWidgetSync(appCtx, widgetId, pickNewPhoto = true)
-                            WidgetScheduler.scheduleNext(appCtx, widgetId, isFreshReset = false)
-                        }
+                    val plan = if (!lockedOrOff) {
+                        RotationEngine.onDeviceUnlocked(state, now)
                     } else {
-                        if (!locked) {
-                            WidgetPrefs.setPreUpdatedWhileLocked(appCtx, widgetId, false)
-                        }
-                        updateWidgetSync(appCtx, widgetId, pickNewPhoto = isOverdue)
-                        if (isOverdue || config.nextScheduledMillis <= now) {
-                            WidgetScheduler.scheduleNext(appCtx, widgetId, isFreshReset = false)
-                        }
+                        RotationEngine.onScheduledTrigger(state, now, isLockedOrScreenOff = true)
+                    }
+
+                    WidgetPrefs.setPreUpdatedWhileLocked(appCtx, widgetId, plan.newPreUpdatedWhileLocked)
+                    updateWidgetSync(appCtx, widgetId, pickNewPhoto = plan.shouldRotatePhoto)
+                    if (config.intervalMinutes > 0) {
+                        WidgetScheduler.armExactTrigger(appCtx, widgetId, plan.nextTriggerMillis, plan.alarmKind)
                     }
                 }
             } finally {
@@ -160,44 +144,49 @@ open class PhotoWidgetProvider : AppWidgetProvider() {
 
         private val executor = Executors.newSingleThreadExecutor()
 
-        /**
-         * Maneja la alarma programada respetando el ahorro en bloqueo:
-         * - Pantalla apagada -> 0 trabajo (queda vencido para actualizarse al encender pantalla).
-         * - Pantalla de bloqueo -> pre-actualiza como máximo 1 vez para que al desbloquear ya esté listo,
-         *   sin seguir rotando mientras siga bloqueado.
-         * - Desbloqueado -> rota normalmente.
-         */
-        private fun handleScheduledRotation(context: Context, appWidgetId: Int) {
-            if (!WidgetPrefs.isConfigured(context, appWidgetId)) return
-
-            val interactive = FotoWidgetApp.isScreenInteractive(context)
-            if (!interactive) {
-                WidgetScheduler.scheduleDeferredWhileLocked(context, appWidgetId)
-                return
-            }
-
-            val locked = FotoWidgetApp.isKeyguardLocked(context)
-            if (locked) {
-                if (!WidgetPrefs.isPreUpdatedWhileLocked(context, appWidgetId)) {
-                    WidgetPrefs.setPreUpdatedWhileLocked(context, appWidgetId, true)
-                    updateWidgetSync(context, appWidgetId, pickNewPhoto = true)
-                    WidgetScheduler.scheduleNext(context, appWidgetId, isFreshReset = false)
-                } else {
-                    WidgetScheduler.scheduleDeferredWhileLocked(context, appWidgetId)
-                }
-                return
-            }
-
-            WidgetPrefs.setPreUpdatedWhileLocked(context, appWidgetId, false)
-            updateWidgetSync(context, appWidgetId, pickNewPhoto = true)
-            WidgetScheduler.scheduleNext(context, appWidgetId, isFreshReset = false)
+        private fun buildRotationState(
+            context: Context,
+            widgetId: Int,
+            cfg: WidgetConfig = WidgetPrefs.getConfig(context, widgetId)
+        ): RotationEngine.State {
+            return RotationEngine.State(
+                intervalMinutes = cfg.intervalMinutes,
+                alignToClock = cfg.alignToClock,
+                hasPhoto = cfg.currentMediaId > 0L,
+                lastUpdatedMillis = cfg.lastUpdatedMillis,
+                nextScheduledMillis = cfg.nextScheduledMillis,
+                preUpdatedWhileLocked = WidgetPrefs.isPreUpdatedWhileLocked(context, widgetId)
+            )
         }
 
-        /**
-         * Llamado instantáneamente en ACTION_SCREEN_ON (mientras el usuario está desbloqueando):
-         * pre-actualiza cualquier widget cuyo tiempo haya vencido durante el bloqueo, para que
-         * al abrirse la pantalla de inicio la foto nueva ya esté ahí sin retraso perceptible.
-         */
+        private fun applyRotationPlan(context: Context, widgetId: Int, plan: RotationEngine.ActionPlan) {
+            WidgetPrefs.setPreUpdatedWhileLocked(context, widgetId, plan.newPreUpdatedWhileLocked)
+            if (plan.shouldRotatePhoto) {
+                updateWidgetSync(context, widgetId, pickNewPhoto = true)
+            }
+            if (plan.alarmKind != RotationEngine.AlarmKind.NONE && plan.nextTriggerMillis > 0L) {
+                WidgetScheduler.armExactTrigger(context, widgetId, plan.nextTriggerMillis, plan.alarmKind)
+            }
+        }
+
+        private fun handleScheduledRotation(context: Context, appWidgetId: Int) {
+            if (!WidgetPrefs.isConfigured(context, appWidgetId)) return
+            val lockedOrOff = !FotoWidgetApp.isScreenInteractive(context) || FotoWidgetApp.isKeyguardLocked(context)
+            val state = buildRotationState(context, appWidgetId)
+            val plan = RotationEngine.onScheduledTrigger(
+                state = state,
+                nowMillis = System.currentTimeMillis(),
+                isLockedOrScreenOff = lockedOrOff
+            )
+            applyRotationPlan(context, appWidgetId, plan)
+        }
+
+        fun onLiveTimerFired(context: Context, appWidgetId: Int) {
+            executor.execute {
+                handleScheduledRotation(context, appWidgetId)
+            }
+        }
+
         fun onScreenTurnedOn(context: Context) {
             executor.execute {
                 val ids = WidgetIds.all(context)
@@ -208,64 +197,32 @@ open class PhotoWidgetProvider : AppWidgetProvider() {
 
                 for (widgetId in ids) {
                     if (!WidgetPrefs.isConfigured(context, widgetId)) continue
-                    val cfg = WidgetPrefs.getConfig(context, widgetId)
-                    if (cfg.intervalMinutes <= 0) continue
-
-                    val isOverdue = cfg.currentMediaId <= 0L ||
-                        (cfg.nextScheduledMillis > 0L && now >= cfg.nextScheduledMillis) ||
-                        (cfg.nextScheduledMillis <= 0L && (now - cfg.lastUpdatedMillis) >= cfg.intervalMinutes * 60_000L)
-
-                    if (!isOverdue) continue
-
-                    if (locked) {
-                        if (!WidgetPrefs.isPreUpdatedWhileLocked(context, widgetId)) {
-                            WidgetPrefs.setPreUpdatedWhileLocked(context, widgetId, true)
-                            updateWidgetSync(context, widgetId, pickNewPhoto = true)
-                            WidgetScheduler.scheduleNext(context, widgetId, isFreshReset = false)
-                        }
+                    val state = buildRotationState(context, widgetId)
+                    val plan = if (!locked) {
+                        RotationEngine.onDeviceUnlocked(state, now)
                     } else {
-                        WidgetPrefs.setPreUpdatedWhileLocked(context, widgetId, false)
-                        updateWidgetSync(context, widgetId, pickNewPhoto = true)
-                        WidgetScheduler.scheduleNext(context, widgetId, isFreshReset = false)
+                        RotationEngine.onScheduledTrigger(state, now, isLockedOrScreenOff = true)
                     }
+                    applyRotationPlan(context, widgetId, plan)
                 }
             }
         }
 
-        /**
-         * Llamado en ACTION_USER_PRESENT (celular desbloqueado):
-         * limpia el flag de pre-actualización y actualiza cualquier widget que haya vencido mientras
-         * el usuario miraba la pantalla de bloqueo.
-         */
         fun onDeviceUnlocked(context: Context) {
             executor.execute {
                 val ids = WidgetIds.all(context)
                 if (ids.isEmpty()) return@execute
 
-                WidgetPrefs.clearAllPreUpdatedFlags(context, ids)
                 val now = System.currentTimeMillis()
-
                 for (widgetId in ids) {
                     if (!WidgetPrefs.isConfigured(context, widgetId)) continue
-                    val cfg = WidgetPrefs.getConfig(context, widgetId)
-                    if (cfg.intervalMinutes <= 0) continue
-
-                    val isOverdue = cfg.currentMediaId <= 0L ||
-                        (cfg.nextScheduledMillis > 0L && now >= cfg.nextScheduledMillis) ||
-                        (cfg.nextScheduledMillis <= 0L && (now - cfg.lastUpdatedMillis) >= cfg.intervalMinutes * 60_000L)
-
-                    if (isOverdue) {
-                        updateWidgetSync(context, widgetId, pickNewPhoto = true)
-                        WidgetScheduler.scheduleNext(context, widgetId, isFreshReset = false)
-                    }
+                    val state = buildRotationState(context, widgetId)
+                    val plan = RotationEngine.onDeviceUnlocked(state, now)
+                    applyRotationPlan(context, widgetId, plan)
                 }
             }
         }
 
-        /**
-         * Llamado en ACTION_TIME_TICK (exactamente en el segundo :00 de cada minuto con pantalla activa):
-         * verifica en memoria si algún widget ya cumplió su horario programado y lo rota puntualmente.
-         */
         fun onMinuteTick(context: Context) {
             if (!FotoWidgetApp.isScreenInteractive(context) || FotoWidgetApp.isKeyguardLocked(context)) {
                 return
@@ -274,22 +231,38 @@ open class PhotoWidgetProvider : AppWidgetProvider() {
             if (ids.isEmpty()) return
 
             val now = System.currentTimeMillis()
-            val dueIds = ids.filter { widgetId ->
-                if (!WidgetPrefs.isConfigured(context, widgetId)) return@filter false
-                val cfg = WidgetPrefs.getConfig(context, widgetId)
-                cfg.intervalMinutes > 0 && (
-                    cfg.currentMediaId <= 0L ||
-                        (cfg.nextScheduledMillis > 0L && now + 1200L >= cfg.nextScheduledMillis) ||
-                        (cfg.nextScheduledMillis <= 0L && (now - cfg.lastUpdatedMillis) >= cfg.intervalMinutes * 60_000L)
-                    )
+            val needsAttention = ids.any { widgetId ->
+                if (!WidgetPrefs.isConfigured(context, widgetId)) return@any false
+                val state = buildRotationState(context, widgetId)
+                state.preUpdatedWhileLocked || RotationEngine.isDue(state, now, toleranceMs = 1_500L)
             }
-            if (dueIds.isEmpty()) return
+            if (!needsAttention) return
 
+            onDeviceUnlocked(context)
+        }
+
+        /**
+         * Verifica en segundo plano que la alarma del widget siga viva (sin cambiar la foto que el usuario
+         * acaba de tocar para abrir).
+         */
+        fun ensureScheduleAliveOnTapAsync(context: Context, appWidgetId: Int) {
+            if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+            val appCtx = context.applicationContext
             executor.execute {
-                for (widgetId in dueIds) {
-                    WidgetPrefs.setPreUpdatedWhileLocked(context, widgetId, false)
-                    updateWidgetSync(context, widgetId, pickNewPhoto = true)
-                    WidgetScheduler.scheduleNext(context, widgetId, isFreshReset = false)
+                if (!WidgetPrefs.isConfigured(appCtx, appWidgetId)) return@execute
+                val cfg = WidgetPrefs.getConfig(appCtx, appWidgetId)
+                if (cfg.intervalMinutes <= 0) return@execute
+                WidgetPrefs.setPreUpdatedWhileLocked(appCtx, appWidgetId, false)
+                val now = System.currentTimeMillis()
+                if (cfg.nextScheduledMillis > now + 2_000L) {
+                    WidgetScheduler.armExactTrigger(
+                        appCtx,
+                        appWidgetId,
+                        cfg.nextScheduledMillis,
+                        RotationEngine.AlarmKind.WAKEUP_EXACT
+                    )
+                } else {
+                    WidgetScheduler.scheduleNext(appCtx, appWidgetId, isInitialSetup = false)
                 }
             }
         }
@@ -306,7 +279,7 @@ open class PhotoWidgetProvider : AppWidgetProvider() {
                 WidgetPrefs.setPreUpdatedWhileLocked(appCtx, appWidgetId, false)
                 updateWidgetSync(appCtx, appWidgetId, pickNewPhoto)
                 if (reschedule) {
-                    WidgetScheduler.scheduleNext(appCtx, appWidgetId, isFreshReset = isFreshReset)
+                    WidgetScheduler.scheduleNext(appCtx, appWidgetId, isInitialSetup = isFreshReset)
                 }
             }
         }
@@ -318,7 +291,7 @@ open class PhotoWidgetProvider : AppWidgetProvider() {
                 WidgetPrefs.setPreUpdatedWhileLocked(appCtx, appWidgetId, false)
                 WidgetPrefs.saveCurrentPhoto(appCtx, appWidgetId, item.mediaId, item.mimeType)
                 updateWidgetSync(appCtx, appWidgetId, pickNewPhoto = false)
-                WidgetScheduler.scheduleNext(appCtx, appWidgetId, isFreshReset = true)
+                WidgetScheduler.scheduleNext(appCtx, appWidgetId, isInitialSetup = true)
             }
         }
 

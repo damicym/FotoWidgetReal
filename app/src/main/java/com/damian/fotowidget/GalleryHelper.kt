@@ -25,6 +25,14 @@ object GalleryHelper {
     private const val PKG_SAMSUNG = "com.sec.android.gallery3d"
     private const val PKG_GOOGLE_PHOTOS = "com.google.android.apps.photos"
 
+    fun isPrimaryOption(packageName: String): Boolean {
+        return packageName == IN_APP_VIEWER ||
+            packageName == ASK_ALWAYS ||
+            packageName == PKG_XIAOMI ||
+            packageName == PKG_SAMSUNG ||
+            packageName == PKG_GOOGLE_PHOTOS
+    }
+
     fun isXiaomiDevice(): Boolean {
         val m = Build.MANUFACTURER.lowercase(Locale.ROOT)
         val b = Build.BRAND.lowercase(Locale.ROOT)
