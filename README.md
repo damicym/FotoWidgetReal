@@ -40,4 +40,4 @@ Sin ese archivo, compila firmado con la llave de debug.
 ## Permisos
 Solo lectura de fotos, reinicio del teléfono (para reprogramar widgets) y el pedido opcional de "Sin restricciones" de batería.
 
-## Versión actual: 1.5
+## Versión actual: 1.6
