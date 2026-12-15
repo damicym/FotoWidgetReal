@@ -2,7 +2,7 @@
 
 App Android **gratis, liviana y transparente** para poner widgets con fotos al azar de tus álbumes en la pantalla de inicio. Sin anuncios, sin cuentas, sin internet: tus fotos nunca salen del celular. Probada en Xiaomi y Samsung.
 
-## 🎬 Video promocional
+## Video promocional
 
 https://github.com/user-attachments/assets/12501b77-37ea-4bad-a880-d2ad8e045353
 
@@ -39,5 +39,3 @@ Sin ese archivo, compila firmado con la llave de debug.
 
 ## Permisos
 Solo lectura de fotos, reinicio del teléfono (para reprogramar widgets) y el pedido opcional de "Sin restricciones" de batería.
-
-## Versión actual: 1.6
