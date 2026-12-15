@@ -44,6 +44,7 @@ class WidgetConfigActivity : AppCompatActivity() {
     private var isRestoringUi: Boolean = false
     private var isGalleryExpanded: Boolean = false
     private var albumsLoadedOnce: Boolean = false
+    private var isEditingExistingWidget: Boolean = false
 
     private lateinit var cardPermission: MaterialCardView
     private lateinit var tvSelectedAlbum: TextView
@@ -125,14 +126,21 @@ class WidgetConfigActivity : AppCompatActivity() {
             return
         }
 
-        // Como todo se guarda automáticamente, el resultado para el launcher siempre es RESULT_OK
-        setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
+        isEditingExistingWidget = WidgetPrefs.isConfigured(this, appWidgetId)
+        if (isEditingExistingWidget) {
+            setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
+        } else {
+            // Si es un widget nuevo, recién se confirma al tocar "Listo" para no dejar IDs fantasma si cancela
+            setResult(RESULT_CANCELED)
+        }
 
         setContentView(R.layout.activity_widget_config)
 
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
         toolbar.setNavigationOnClickListener {
-            autoSaveConfig(reason = SaveReason.STYLE_OR_GALLERY)
+            if (isEditingExistingWidget) {
+                autoSaveConfig(reason = SaveReason.STYLE_OR_GALLERY)
+            }
             finish()
         }
 
@@ -255,16 +263,18 @@ class WidgetConfigActivity : AppCompatActivity() {
             if (chipGroupInterval.checkedChipId == R.id.chip_custom && resolveIntervalMinutes(showError = true) == null) {
                 return@setOnClickListener
             }
-            autoSaveConfig(reason = SaveReason.STYLE_OR_GALLERY)
+            val wasNew = !isEditingExistingWidget
+            isEditingExistingWidget = true
+            autoSaveConfig(
+                reason = if (wasNew) SaveReason.INITIAL_DEFAULT else SaveReason.STYLE_OR_GALLERY,
+                forcePersist = true
+            )
             setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
             finish()
         }
 
         if (AlbumRepository.hasPhotoPermission(this)) {
             cardPermission.visibility = View.GONE
-            if (!WidgetPrefs.isConfigured(this, appWidgetId)) {
-                autoSaveConfig(reason = SaveReason.INITIAL_DEFAULT)
-            }
             loadAlbums()
         } else {
             cardPermission.visibility = View.VISIBLE
@@ -274,8 +284,8 @@ class WidgetConfigActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (AlbumRepository.hasPhotoPermission(this) && !WidgetPrefs.isConfigured(this, appWidgetId)) {
-            autoSaveConfig(reason = SaveReason.INITIAL_DEFAULT)
+        if (isEditingExistingWidget && AlbumRepository.hasPhotoPermission(this)) {
+            autoSaveConfig(reason = SaveReason.STYLE_OR_GALLERY)
         }
     }
 
@@ -443,9 +453,6 @@ class WidgetConfigActivity : AppCompatActivity() {
                     albumAdapter.submitList(albums, selectedAllPhotos, selectedBucketIds)
                     albumsLoadedOnce = true
                     isRestoringUi = false
-                    if (!WidgetPrefs.isConfigured(this, appWidgetId)) {
-                        autoSaveConfig(reason = SaveReason.INITIAL_DEFAULT)
-                    }
                 }
             }
         }
@@ -699,7 +706,8 @@ class WidgetConfigActivity : AppCompatActivity() {
         }
     }
 
-    private fun autoSaveConfig(reason: SaveReason) {
+    private fun autoSaveConfig(reason: SaveReason, forcePersist: Boolean = false) {
+        if (!isEditingExistingWidget && !forcePersist) return
         if (!AlbumRepository.hasPhotoPermission(this)) return
 
         val wasConfiguredBefore = WidgetPrefs.isConfigured(this, appWidgetId)

@@ -102,7 +102,8 @@ object GalleryHelper {
         mediaId: Long,
         mimeType: String,
         preferredPackage: String,
-        appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+        appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
+        fromWidget: Boolean = false
     ): Boolean {
         val normalized = preferredPackage.ifBlank { IN_APP_VIEWER }
 
@@ -111,7 +112,10 @@ object GalleryHelper {
             val viewerIntent = Intent(context, InAppGalleryActivity::class.java).apply {
                 putExtra(InAppGalleryActivity.EXTRA_WIDGET_ID, appWidgetId)
                 putExtra(InAppGalleryActivity.EXTRA_INITIAL_MEDIA_ID, mediaId)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(InAppGalleryActivity.EXTRA_FROM_WIDGET, fromWidget)
+                if (fromWidget) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
             }
             return try {
                 context.startActivity(viewerIntent)

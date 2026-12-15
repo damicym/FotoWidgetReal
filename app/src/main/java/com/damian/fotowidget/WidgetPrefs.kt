@@ -160,6 +160,17 @@ object WidgetPrefs {
             .commit()
     }
 
+    /** Vuelve a incluir una foto previamente excluida (manual o por similitud). */
+    fun removeExcludedPhoto(context: Context, widgetId: Int, mediaId: Long) {
+        val cfg = getConfig(context, widgetId)
+        val manual = cfg.excludedManualIds - mediaId
+        val similar = cfg.excludedSimilarIds - mediaId
+        prefs(context).edit()
+            .putString("w_${widgetId}_excluded_ids", manual.joinToString(","))
+            .putString("w_${widgetId}_excluded_similar_ids", similar.joinToString(","))
+            .commit()
+    }
+
     fun getConfig(context: Context, widgetId: Int): WidgetConfig {
         val p = prefs(context)
 

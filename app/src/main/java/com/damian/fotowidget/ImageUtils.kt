@@ -192,12 +192,80 @@ object ImageUtils {
     }
 
     /**
-     * Carga una imagen en alta definición con orientación EXIF corregida para el visor propio.
+     * Carga una imagen en alta definición (ajustada al borde largo máximo [maxDim], ej. 1920px)
+     * con orientación EXIF corregida y peso controlado (~3.5-4.2 MB en RGB_565) para que las
+     * 21 fotos de la ventana (±10) entren holgadas en RAM sin desalojar a las vecinas inmediatas.
      */
     fun loadFullScreenBitmap(context: Context, mediaId: Long, maxDim: Int = 1920): Bitmap? {
         if (mediaId <= 0L) return null
         val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId)
-        return decodeSampledBitmapWithExif(context, uri, maxDim, maxDim, needsAlpha = false)
+        val resolver = context.contentResolver
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        try {
+            resolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+        } catch (_: Exception) {
+            return null
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val orientation = try {
+            resolver.openInputStream(uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (_: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+
+        val longSrc = max(bounds.outWidth, bounds.outHeight)
+        var sampleSize = 1
+        while (longSrc / (sampleSize * 2) >= maxDim) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+
+        val raw = try {
+            resolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        val oriented = applyExifOrientation(raw, orientation)
+        val curLong = max(oriented.width, oriented.height)
+        if (curLong <= maxDim) {
+            return oriented
+        }
+
+        val ratio = maxDim.toFloat() / curLong.toFloat()
+        val targetW = (oriented.width * ratio).roundToInt().coerceAtLeast(1)
+        val targetH = (oriented.height * ratio).roundToInt().coerceAtLeast(1)
+        return try {
+            // Escalar a RGB_565 para mantener nitidez completa de pantalla con ~3.8 MB por foto
+            val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(
+                oriented,
+                null,
+                RectF(0f, 0f, targetW.toFloat(), targetH.toFloat()),
+                paint
+            )
+            if (out != oriented) oriented.recycle()
+            out
+        } catch (_: Exception) {
+            oriented
+        }
     }
 
     /**

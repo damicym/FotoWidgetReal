@@ -4,7 +4,24 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <!-- Foto actual: el gesto de deslizar en cualquier parte de la pantalla mueve la tira de abajo -->
+    <!-- Fotos adyacentes ya cargadas a tamaño completo para deslizar sin fondo negro vacío -->
+    <ImageView
+        android:id="@+id/iv_prev_photo"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="fitCenter"
+        android:visibility="invisible" />
+
+    <ImageView
+        android:id="@+id/iv_next_photo"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="fitCenter"
+        android:visibility="invisible" />
+
+    <!-- Foto actual con zoom de 2 dedos y deslizamiento sensible 1 a 1 -->
     <com.damian.fotowidget.ZoomableImageView
         android:id="@+id/iv_main_photo"
         android:layout_width="match_parent"
@@ -154,7 +171,7 @@
                     android:textSize="10sp" />
             </LinearLayout>
 
-            <!-- b. Excluir -->
+            <!-- b. Excluir / Incluir -->
             <LinearLayout
                 android:id="@+id/btn_action_exclude"
                 android:layout_width="0dp"
@@ -168,12 +185,14 @@
                 android:paddingVertical="4dp">
 
                 <ImageView
+                    android:id="@+id/iv_action_exclude"
                     android:layout_width="23dp"
                     android:layout_height="23dp"
                     android:contentDescription="Excluir"
                     android:src="@drawable/ic_exclude" />
 
                 <TextView
+                    android:id="@+id/tv_action_exclude"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
@@ -214,9 +233,9 @@
                     android:textSize="10sp" />
             </LinearLayout>
 
-            <!-- d. Descargar -->
+            <!-- d. Actualizar foto (elige una nueva foto al azar y la aplica al widget) -->
             <LinearLayout
-                android:id="@+id/btn_action_download"
+                android:id="@+id/btn_action_refresh"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
@@ -230,8 +249,8 @@
                 <ImageView
                     android:layout_width="23dp"
                     android:layout_height="23dp"
-                    android:contentDescription="Descargar"
-                    android:src="@drawable/ic_download" />
+                    android:contentDescription="Actualizar foto"
+                    android:src="@drawable/ic_refresh_photo" />
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -239,7 +258,7 @@
                     android:layout_marginTop="3dp"
                     android:gravity="center"
                     android:maxLines="2"
-                    android:text="Descargar"
+                    android:text="Actualizar foto"
                     android:textColor="#E2E8F0"
                     android:textSize="10sp" />
             </LinearLayout>

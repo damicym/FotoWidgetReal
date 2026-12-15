@@ -19,11 +19,18 @@ object WidgetIds {
         PhotoWidgetProviderSmall::class.java
     )
 
-    /** IDs de todos los widgets de la app, sin importar de qué tamaño inicial se agregaron. */
+    /** IDs de todos los widgets registrados en AppWidgetManager (incluyendo previsualizaciones del sistema). */
     fun all(context: Context): IntArray {
         val manager = AppWidgetManager.getInstance(context)
         return providerClasses
             .flatMap { manager.getAppWidgetIds(ComponentName(context, it)).toList() }
+            .toIntArray()
+    }
+
+    /** IDs únicamente de los widgets realmente creados y configurados por el usuario. */
+    fun configured(context: Context): IntArray {
+        return all(context)
+            .filter { WidgetPrefs.isConfigured(context, it) }
             .toIntArray()
     }
 }

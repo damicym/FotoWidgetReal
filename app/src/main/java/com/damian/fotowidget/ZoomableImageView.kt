@@ -45,7 +45,8 @@ class ZoomableImageView @JvmOverloads constructor(
     private val minScale = 1.0f
     private val midScale = 2.5f
     private val maxScale = 4.2f
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    // Umbral ultra sensible (~3dp): apenas el dedo se mueve horizontalmente ya arranca el swipe
+    private val swipeSlop = (3f * resources.displayMetrics.density).coerceAtLeast(4f)
 
     private var lastTouchX = 0f
     private var lastTouchY = 0f
@@ -213,9 +214,9 @@ class ZoomableImageView @JvmOverloads constructor(
             if (!swipeActive) {
                 val totalX = x - downX
                 val totalY = y - downY
-                if (abs(totalX) > touchSlop && abs(totalX) > abs(totalY)) {
+                if (abs(totalX) > swipeSlop && abs(totalX) > abs(totalY) * 0.52f) {
                     swipeActive = true
-                    delta = totalX // incluye el recorrido inicial del umbral
+                    delta = totalX // incluye el recorrido inicial sin salto
                 }
             }
             if (swipeActive) {

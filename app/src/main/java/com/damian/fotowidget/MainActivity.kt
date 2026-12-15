@@ -183,7 +183,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshAllWidgets() {
-        val ids = WidgetIds.all(this)
+        val ids = WidgetIds.configured(this)
         if (ids.isEmpty()) {
             Toast.makeText(this, "Todavía no hay widgets agregados", Toast.LENGTH_SHORT).show()
             return
@@ -227,8 +227,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderWidgetsList() {
-        val ids = WidgetIds.all(this)
-        WidgetPrefs.pruneOrphanedWidgets(this, ids)
+        val allSystemIds = WidgetIds.all(this)
+        WidgetPrefs.pruneOrphanedWidgets(this, allSystemIds)
+        val ids = allSystemIds.filter { WidgetPrefs.isConfigured(this, it) }
 
         containerWidgets.removeAllViews()
         if (ids.isEmpty()) {

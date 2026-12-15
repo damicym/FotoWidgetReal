@@ -38,7 +38,8 @@ class OpenGalleryActivity : AppCompatActivity() {
             mediaId = photoItem.mediaId,
             mimeType = photoItem.mimeType,
             preferredPackage = preferredGallery,
-            appWidgetId = widgetId
+            appWidgetId = widgetId,
+            fromWidget = true
         )
 
         if (!opened) {
