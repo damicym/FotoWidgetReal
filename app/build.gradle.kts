@@ -13,8 +13,8 @@ android {
         applicationId = "com.damian.fotowidget"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.8.0"
+        versionCode = 11
+        versionName = "1.8.1"
     }
 
     // Las credenciales de firma viven en keystore.properties (ignorado por git)

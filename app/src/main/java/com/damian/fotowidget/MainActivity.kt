@@ -3,6 +3,8 @@ package com.damian.fotowidget
 import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.appwidget.AppWidgetManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -441,31 +443,7 @@ class MainActivity : AppCompatActivity() {
 
                 when (outcome) {
                     is UpdateChecker.CheckOutcome.UpdateAvailable -> {
-                        val rel = outcome.release
-                        val notesSnippet = rel.releaseNotes
-                            .takeIf { it.isNotBlank() }
-                            ?.let { notes ->
-                                val trimmed = if (notes.length > 360) notes.take(360) + "…" else notes
-                                "\n\nNovedades:\n$trimmed"
-                            } ?: ""
-                        MaterialAlertDialogBuilder(this)
-                            .setTitle("¡Nueva versión ${rel.tagName} disponible!")
-                            .setMessage(
-                                "Tenés instalada la versión v${outcome.currentVersion} y en GitHub ya está publicada ${rel.tagName}.$notesSnippet"
-                            )
-                            .setNegativeButton("Más tarde", null)
-                            .setPositiveButton("Descargar y actualizar") { _, _ ->
-                                try {
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.apkDownloadUrl)))
-                                } catch (_: Exception) {
-                                    Toast.makeText(
-                                        this,
-                                        "No se pudo abrir la descarga del APK",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                            .show()
+                        showUpdateAvailableDialog(outcome.release, outcome.currentVersion)
                     }
                     is UpdateChecker.CheckOutcome.UpToDate -> {
                         Toast.makeText(
@@ -480,6 +458,84 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun showUpdateAvailableDialog(rel: UpdateChecker.ReleaseInfo, currentVersion: String) {
+        val density = resources.displayMetrics.density
+        val padH = (24 * density).toInt()
+        val padTop = (12 * density).toInt()
+        val padBottom = (4 * density).toInt()
+
+        val notesSnippet = rel.releaseNotes
+            .takeIf { it.isNotBlank() }
+            ?.let { notes ->
+                val trimmed = if (notes.length > 360) notes.take(360) + "…" else notes
+                "\n\nNovedades:\n$trimmed"
+            } ?: ""
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, padTop, padH, padBottom)
+        }
+
+        val tvMsg = TextView(this).apply {
+            text = "Tenés instalada la versión v$currentVersion y en GitHub ya está publicada ${rel.tagName}.$notesSnippet"
+            textSize = 14f
+        }
+        container.addView(tvMsg)
+
+        val btnHelp = MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
+            text = "¿Tenés problemas para actualizar?"
+            textSize = 12f
+            isAllCaps = false
+            minHeight = 0
+            minimumHeight = 0
+            insetTop = 0
+            insetBottom = 0
+            setPadding(0, (2 * density).toInt(), (8 * density).toInt(), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (2 * density).toInt()
+            }
+            setOnClickListener {
+                showUpdateHelpDialog(rel.apkDownloadUrl)
+            }
+        }
+        container.addView(btnHelp)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("¡Nueva versión ${rel.tagName} disponible!")
+            .setView(container)
+            .setNegativeButton("Más tarde", null)
+            .setPositiveButton("Descargar y actualizar") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.apkDownloadUrl)))
+                } catch (_: Exception) {
+                    Toast.makeText(
+                        this,
+                        "No se pudo abrir la descarga del APK",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            .show()
+    }
+
+    private fun showUpdateHelpDialog(downloadUrl: String) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("¿Tenés problemas para actualizar?")
+            .setMessage(
+                "Android abre la descarga en tu navegador predeterminado. Si ese navegador no tiene permiso para descargar o instalar apps desconocidas, la descarga puede fallar.\n\nDale permisos al navegador o copiá el vínculo de descarga y pegalo en un navegador en el que tengas permisos."
+            )
+            .setNegativeButton("Cerrar", null)
+            .setPositiveButton("Copiar vínculo de descarga") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("FotoWidgetReal APK", downloadUrl))
+                Toast.makeText(this, "Vínculo de descarga copiado", Toast.LENGTH_SHORT).show()
+            }
+            .show()
     }
 
     private fun openAppDetailsSettings() {
