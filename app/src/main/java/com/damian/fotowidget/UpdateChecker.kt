@@ -14,7 +14,7 @@ import javax.net.ssl.HttpsURLConnection
  */
 object UpdateChecker {
 
-    const val CURRENT_VERSION = "1.8.1"
+    const val CURRENT_VERSION = "1.8.2"
 
     private const val LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/damicym/FotoWidgetReal/releases/latest"
