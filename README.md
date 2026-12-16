@@ -4,7 +4,7 @@ App Android **gratis, liviana y transparente** para poner widgets con fotos al a
 
 ## Video promocional
 
-https://github.com/user-attachments/assets/12501b77-37ea-4bad-a880-d2ad8e045353
+https://github.com/user-attachments/assets/49918b9e-2f6e-4425-896f-62772c2230eb
 
 ## Qué hace
 - Widgets en 4 tamaños (1×1, 2×2, 4×2, 4×4) con una foto al azar de uno o varios álbumes (nunca videos).
