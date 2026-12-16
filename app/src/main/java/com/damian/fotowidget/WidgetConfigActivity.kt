@@ -52,6 +52,8 @@ class WidgetConfigActivity : AppCompatActivity() {
     private lateinit var tvExcludedSummary: TextView
     private lateinit var btnExcludePhotos: MaterialButton
     private lateinit var btnExcludeSimilar: MaterialButton
+    private lateinit var tvConfigHistorySummary: TextView
+    private lateinit var btnConfigHistory: MaterialButton
     private lateinit var chipGroupInterval: ChipGroup
     private lateinit var tilCustomMinutes: TextInputLayout
     private lateinit var etCustomMinutes: TextInputEditText
@@ -150,6 +152,8 @@ class WidgetConfigActivity : AppCompatActivity() {
         tvExcludedSummary = findViewById(R.id.tv_excluded_summary)
         btnExcludePhotos = findViewById(R.id.btn_exclude_photos)
         btnExcludeSimilar = findViewById(R.id.btn_exclude_similar)
+        tvConfigHistorySummary = findViewById(R.id.tv_config_history_summary)
+        btnConfigHistory = findViewById(R.id.btn_config_history)
         chipGroupInterval = findViewById(R.id.chip_group_interval)
         tilCustomMinutes = findViewById(R.id.til_custom_minutes)
         etCustomMinutes = findViewById(R.id.et_custom_minutes)
@@ -201,6 +205,16 @@ class WidgetConfigActivity : AppCompatActivity() {
 
         btnExcludeSimilar.setOnClickListener { runSimilarDetection() }
 
+        btnConfigHistory.setOnClickListener {
+            val historyIntent = Intent(this, WidgetHistoryActivity::class.java).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+            }
+            startActivity(historyIntent)
+        }
+        findViewById<MaterialCardView>(R.id.card_widget_history).setOnClickListener {
+            btnConfigHistory.performClick()
+        }
+
         isRestoringUi = true
         if (WidgetPrefs.isConfigured(this, appWidgetId)) {
             restoreExistingConfig(WidgetPrefs.getConfig(this, appWidgetId))
@@ -212,6 +226,7 @@ class WidgetConfigActivity : AppCompatActivity() {
         }
         renderGalleryChips()
         updateExcludedSummaryLabel()
+        updateHistorySummaryLabel()
         isRestoringUi = false
 
         // Listeners de autoguardado instantáneo en todos los controles
@@ -280,6 +295,19 @@ class WidgetConfigActivity : AppCompatActivity() {
             cardPermission.visibility = View.VISIBLE
             requestPermissionLauncher.launch(AlbumRepository.requiredPhotoPermission())
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isEditingExistingWidget && WidgetPrefs.isConfigured(this, appWidgetId)) {
+            val fresh = WidgetPrefs.getConfig(this, appWidgetId)
+            excludedManual.clear()
+            excludedManual.addAll(fresh.excludedManualIds)
+            excludedSimilar.clear()
+            excludedSimilar.addAll(fresh.excludedSimilarIds)
+            updateExcludedSummaryLabel()
+        }
+        updateHistorySummaryLabel()
     }
 
     override fun onPause() {
@@ -438,6 +466,15 @@ class WidgetConfigActivity : AppCompatActivity() {
             else -> "$manual manualmente · $similar por similitud"
         }
         btnExcludeSimilar.isEnabled = excludedSimilar.isEmpty()
+    }
+
+    private fun updateHistorySummaryLabel() {
+        val count = WidgetPrefs.getHistory(this, appWidgetId).size
+        tvConfigHistorySummary.text = when (count) {
+            0 -> "Todavía sin fotos registradas"
+            1 -> "1 foto reciente registrada"
+            else -> "Últimas $count fotos mostradas"
+        }
     }
 
     private fun loadAlbums() {

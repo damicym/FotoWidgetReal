@@ -83,8 +83,11 @@ class MainActivity : AppCompatActivity() {
         btnExactAlarm = findViewById(R.id.btn_exact_alarm)
 
         configureBrandSpecificUI()
-        findViewById<TextView>(R.id.tv_app_version).text =
-            "FotoWidgetReal · versión ${getAppVersionName()}"
+
+        val btnCheckUpdates = findViewById<MaterialButton>(R.id.btn_check_updates)
+        btnCheckUpdates.setOnClickListener {
+            checkForUpdates(btnCheckUpdates)
+        }
 
         findViewById<TextView>(R.id.tv_github_star).setOnClickListener {
             try {
@@ -423,17 +426,59 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun getAppVersionName(): String {
-        return try {
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.getPackageInfo(packageName, 0)
+    private fun checkForUpdates(btn: MaterialButton) {
+        if (!btn.isEnabled) return
+        val localVersion = UpdateChecker.CURRENT_VERSION
+        btn.isEnabled = false
+        btn.text = "Buscando actualizaciones..."
+
+        bgExecutor.execute {
+            val outcome = UpdateChecker.checkLatestRelease(localVersion)
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                btn.isEnabled = true
+                btn.text = "Buscar actualizaciones"
+
+                when (outcome) {
+                    is UpdateChecker.CheckOutcome.UpdateAvailable -> {
+                        val rel = outcome.release
+                        val notesSnippet = rel.releaseNotes
+                            .takeIf { it.isNotBlank() }
+                            ?.let { notes ->
+                                val trimmed = if (notes.length > 360) notes.take(360) + "…" else notes
+                                "\n\nNovedades:\n$trimmed"
+                            } ?: ""
+                        MaterialAlertDialogBuilder(this)
+                            .setTitle("¡Nueva versión ${rel.tagName} disponible!")
+                            .setMessage(
+                                "Tenés instalada la versión v${outcome.currentVersion} y en GitHub ya está publicada ${rel.tagName}.$notesSnippet"
+                            )
+                            .setNegativeButton("Más tarde", null)
+                            .setPositiveButton("Descargar y actualizar") { _, _ ->
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.apkDownloadUrl)))
+                                } catch (_: Exception) {
+                                    Toast.makeText(
+                                        this,
+                                        "No se pudo abrir la descarga del APK",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                            .show()
+                    }
+                    is UpdateChecker.CheckOutcome.UpToDate -> {
+                        Toast.makeText(
+                            this,
+                            "Ya tenés la última versión instalada (v${outcome.currentVersion})",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    is UpdateChecker.CheckOutcome.Error -> {
+                        Toast.makeText(this, outcome.message, Toast.LENGTH_LONG).show()
+                    }
+                }
             }
-            info.versionName ?: "?"
-        } catch (_: Exception) {
-            "?"
         }
     }
 

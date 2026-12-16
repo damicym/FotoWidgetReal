@@ -335,15 +335,16 @@
             android:textColor="?attr/colorPrimary"
             android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/tv_app_version"
-            android:layout_width="match_parent"
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_check_updates"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="6dp"
             android:layout_marginBottom="16dp"
-            android:gravity="center"
-            android:textAppearance="?attr/textAppearanceBodySmall"
-            android:textColor="?android:attr/textColorSecondary" />
+            android:text="Buscar actualizaciones"
+            app:cornerRadius="12dp" />
 
     </LinearLayout>
 </androidx.core.widget.NestedScrollView>

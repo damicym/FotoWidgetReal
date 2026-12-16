@@ -9,17 +9,18 @@ import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
-import android.view.VelocityTracker
-import android.view.ViewConfiguration
 import androidx.appcompat.widget.AppCompatImageView
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Imagen con zoom de 2 dedos / doble toque. Cuando no está ampliada, un deslizamiento horizontal
- * en cualquier parte de la imagen se reporta por [SwipeListener] (lo usa el visor para mover la
- * tira de fotos de abajo).
+ * Visor de imagen con zoom de 2 dedos y doble toque diseñado para integrarse de forma nativa
+ * dentro de un `ViewPager2`:
+ * - En zoom 1.0x con 1 dedo deja pasar el gesto horizontal directamente al `ViewPager2` (movimiento
+ *   1:1 nativo, sin tensión, sin rebotes hacia el lado contrario ni pantallas negras).
+ * - Con 2 dedos (pellizco) o cuando la imagen está ampliada (>1.02x), retiene el gesto para hacer
+ *   zoom/paneo suave y cede el borde al `ViewPager2` recién al llegar al límite de la foto ampliada.
  */
 class ZoomableImageView @JvmOverloads constructor(
     context: Context,
@@ -27,14 +28,7 @@ class ZoomableImageView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : AppCompatImageView(context, attrs, defStyleAttr) {
 
-    interface SwipeListener {
-        fun onTouchDown()
-        fun onSwipeDrag(dx: Float)
-        fun onSwipeRelease(velocityX: Float)
-    }
-
     var onSingleTap: (() -> Unit)? = null
-    var swipeListener: SwipeListener? = null
 
     private val baseMatrix = Matrix()
     private val suppMatrix = Matrix()
@@ -45,21 +39,19 @@ class ZoomableImageView @JvmOverloads constructor(
     private val minScale = 1.0f
     private val midScale = 2.5f
     private val maxScale = 4.2f
-    // Umbral ultra sensible (~3dp): apenas el dedo se mueve horizontalmente ya arranca el swipe
-    private val swipeSlop = (3f * resources.displayMetrics.density).coerceAtLeast(4f)
 
     private var lastTouchX = 0f
     private var lastTouchY = 0f
-    private var downX = 0f
-    private var downY = 0f
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
-    private var swipeActive = false
-    private var pinchedInGesture = false
-    private var velocityTracker: VelocityTracker? = null
 
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 val curScale = currentScale()
                 var factor = detector.scaleFactor
@@ -106,21 +98,22 @@ class ZoomableImageView @JvmOverloads constructor(
     }
 
     override fun setImageBitmap(bm: Bitmap?) {
+        val prevScale = currentScale()
         super.setImageBitmap(bm)
-        updateBaseMatrix(drawable)
+        updateBaseMatrix(drawable, preserveZoom = prevScale > 1.03f)
     }
 
     override fun setImageDrawable(drawable: Drawable?) {
         super.setImageDrawable(drawable)
-        updateBaseMatrix(drawable)
+        updateBaseMatrix(drawable, preserveZoom = false)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        updateBaseMatrix(drawable)
+        updateBaseMatrix(drawable, preserveZoom = false)
     }
 
-    private fun updateBaseMatrix(d: Drawable?) {
+    private fun updateBaseMatrix(d: Drawable?, preserveZoom: Boolean) {
         if (d == null || width <= 0 || height <= 0) return
         val viewW = width.toFloat()
         val viewH = height.toFloat()
@@ -134,7 +127,9 @@ class ZoomableImageView @JvmOverloads constructor(
         val dy = (viewH - dH * scale) * 0.5f
         baseMatrix.postScale(scale, scale)
         baseMatrix.postTranslate(dx, dy)
-        suppMatrix.reset()
+        if (!preserveZoom) {
+            suppMatrix.reset()
+        }
         checkAndDisplayMatrix()
     }
 
@@ -188,83 +183,64 @@ class ZoomableImageView @JvmOverloads constructor(
         imageMatrix = drawMat
     }
 
-    private fun cleanupGesture() {
-        velocityTracker?.recycle()
-        velocityTracker = null
-        activePointerId = MotionEvent.INVALID_POINTER_ID
-        swipeActive = false
-    }
-
-    private fun handleSingleMove(event: MotionEvent) {
-        val idx = event.findPointerIndex(activePointerId)
-        if (idx < 0) return
-        val x = event.getX(idx)
-        val y = event.getY(idx)
-        val dx = x - lastTouchX
-        val dy = y - lastTouchY
-
-        if (currentScale() > 1.04f) {
-            // Foto ampliada: se arrastra la imagen
-            if (abs(dx) > 0f || abs(dy) > 0f) {
-                suppMatrix.postTranslate(dx, dy)
-                checkAndDisplayMatrix()
-            }
-        } else if (!pinchedInGesture) {
-            var delta = dx
-            if (!swipeActive) {
-                val totalX = x - downX
-                val totalY = y - downY
-                if (abs(totalX) > swipeSlop && abs(totalX) > abs(totalY) * 0.52f) {
-                    swipeActive = true
-                    delta = totalX // incluye el recorrido inicial sin salto
-                }
-            }
-            if (swipeActive) {
-                swipeListener?.onSwipeDrag(delta)
-            }
-        }
-        lastTouchX = x
-        lastTouchY = y
-    }
-
     override fun onTouchEvent(event: MotionEvent): Boolean {
         gestureDetector.onTouchEvent(event)
         if (drawable != null) {
             scaleDetector.onTouchEvent(event)
         }
 
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            velocityTracker?.recycle()
-            velocityTracker = VelocityTracker.obtain()
-        }
-        velocityTracker?.addMovement(event)
+        val zoomed = currentScale() > 1.03f
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 activePointerId = event.getPointerId(0)
                 lastTouchX = event.x
                 lastTouchY = event.y
-                downX = event.x
-                downY = event.y
-                swipeActive = false
-                pinchedInGesture = false
-                parent?.requestDisallowInterceptTouchEvent(true)
-                swipeListener?.onTouchDown()
+                // Solo retenemos el evento si la foto está ampliada; en 1.0x dejamos libre a ViewPager2
+                parent?.requestDisallowInterceptTouchEvent(zoomed)
             }
+
             MotionEvent.ACTION_POINTER_DOWN -> {
-                pinchedInGesture = true
-                if (swipeActive) {
-                    swipeActive = false
-                    swipeListener?.onSwipeRelease(0f)
-                }
+                // Dos dedos en pantalla -> zoom con pellizco, bloquear paginador
+                parent?.requestDisallowInterceptTouchEvent(true)
             }
+
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount > 1 || scaleDetector.isInProgress) {
-                    pinchedInGesture = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                } else if (zoomed) {
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx >= 0) {
+                        val x = event.getX(idx)
+                        val y = event.getY(idx)
+                        val dx = x - lastTouchX
+                        val dy = y - lastTouchY
+
+                        drawMat.set(baseMatrix)
+                        drawMat.postConcat(suppMatrix)
+                        val rect = getDisplayRect(drawMat)
+                        val atLeftEdge = rect != null && rect.left >= -1.5f && dx > 0f
+                        val atRightEdge = rect != null && rect.right <= width + 1.5f && dx < 0f
+                        val horizontalPush = abs(dx) > abs(dy) * 1.1f
+
+                        if (horizontalPush && (atLeftEdge || atRightEdge)) {
+                            // Llegó al borde de la foto ampliada -> dejar pasar a ViewPager2
+                            parent?.requestDisallowInterceptTouchEvent(false)
+                        } else {
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                            if (abs(dx) > 0f || abs(dy) > 0f) {
+                                suppMatrix.postTranslate(dx, dy)
+                                checkAndDisplayMatrix()
+                            }
+                        }
+                        lastTouchX = x
+                        lastTouchY = y
+                    }
                 } else {
-                    handleSingleMove(event)
+                    parent?.requestDisallowInterceptTouchEvent(false)
                 }
             }
+
             MotionEvent.ACTION_POINTER_UP -> {
                 val pointerIndex = event.actionIndex
                 val pointerId = event.getPointerId(pointerIndex)
@@ -275,26 +251,12 @@ class ZoomableImageView @JvmOverloads constructor(
                     lastTouchY = event.getY(newIndex)
                 }
             }
-            MotionEvent.ACTION_UP -> {
-                if (swipeActive) {
-                    val vt = velocityTracker
-                    var vx = 0f
-                    if (vt != null) {
-                        vt.computeCurrentVelocity(1000)
-                        vx = vt.getXVelocity(activePointerId)
-                    }
-                    swipeActive = false
-                    swipeListener?.onSwipeRelease(vx)
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                if (currentScale() < minScale) {
+                    resetZoom()
                 }
-                if (currentScale() < minScale) resetZoom()
-                cleanupGesture()
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                if (swipeActive) {
-                    swipeActive = false
-                    swipeListener?.onSwipeRelease(0f)
-                }
-                cleanupGesture()
             }
         }
         return true

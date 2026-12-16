@@ -15,9 +15,9 @@ import android.util.DisplayMetrics
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -32,6 +32,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.LinearSmoothScroller
 import androidx.recyclerview.widget.LinearSnapHelper
 import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.text.SimpleDateFormat
@@ -48,14 +49,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Visor propio integrado con ventana deslizante exacta de ±10 fotos en alta definición:
- * 1. Al entrar carga la foto actual y en segundo plano las 10 anteriores y 10 siguientes (ordenadas por cercanía).
- * 2. Nunca desaloja una foto cercana por culpa de una lejana: mantiene un mapa exacto de las ≤21 fotos dentro
- *    de `[anchor - 10 .. anchor + 10]` y descarga explícitamente las que quedan a >10 de distancia.
- * 3. Al avanzar 1 foto, las vecinas ya están decodificadas al 100% en RAM (0ms, sin verse borrosas) y solo
- *    se encola la nueva foto que entra en el borde +10 o -10.
- * 4. Si el usuario salta muy lejos con la tira inferior (o con "Actualizar foto"), cuando frena/apunta al
- *    destino limpia las lejanas y precarga la nueva foto y sus ±10 vecinas.
+ * Visor propio integrado con `ViewPager2` nativo (1:1, sin margen negro entre fotos, sin pantallas
+ * negras por rápido que se deslice) sincronizado con la tira inferior rápida y la ventana deslizante
+ * exacta de ±10 fotos en alta definición.
  */
 class InAppGalleryActivity : AppCompatActivity() {
 
@@ -75,9 +71,7 @@ class InAppGalleryActivity : AppCompatActivity() {
     private var initialMediaId = -1L
     private var openedFromWidget = false
 
-    private lateinit var ivPrev: ImageView
-    private lateinit var ivMain: ZoomableImageView
-    private lateinit var ivNext: ImageView
+    private lateinit var vpPhotos: ViewPager2
     private lateinit var layoutTopBar: LinearLayout
     private lateinit var layoutBottomBar: LinearLayout
     private lateinit var tvCounter: TextView
@@ -92,7 +86,9 @@ class InAppGalleryActivity : AppCompatActivity() {
     private lateinit var btnRefreshPhoto: LinearLayout
     private lateinit var btnConfig: ImageButton
 
+    private lateinit var pagerAdapter: PhotoPagerAdapter
     private lateinit var filmstripAdapter: FilmstripAdapter
+    private val activePageHolders = HashSet<PhotoPagerAdapter.PageHolder>()
 
     private val photoIds = ArrayList<Long>()
     private val excludedInSession = HashSet<Long>()
@@ -107,14 +103,13 @@ class InAppGalleryActivity : AppCompatActivity() {
     private var currentIsFavorite = false
     private var barsVisible = true
     private var albumLabel = "Galería"
-    private var suppressCenterDetect = true
+
+    private var suppressFilmstripDetect = true
+    private var suppressPagerCallback = false
+    private var isUserTouchingFilmstrip = false
     private var isProgrammaticFastJump = false
-
-    private var mainSwipeOffsetX = 0f
-    private var pendingSlideTargetIndex = -1
+    private var isFastFilmstripMotion = false
     private var slowTailFrames = 0
-
-    private val slideInterpolator = DecelerateInterpolator(1.6f)
 
     // Ventana exacta en RAM de las ≤21 fotos a tamaño completo (±10 alrededor del ancla actual)
     private val windowBitmaps = ConcurrentHashMap<Long, Bitmap>(28)
@@ -164,9 +159,7 @@ class InAppGalleryActivity : AppCompatActivity() {
         initialMediaId = intent.getLongExtra(EXTRA_INITIAL_MEDIA_ID, -1L)
         openedFromWidget = intent.getBooleanExtra(EXTRA_FROM_WIDGET, false)
 
-        ivPrev = findViewById(R.id.iv_prev_photo)
-        ivMain = findViewById(R.id.iv_main_photo)
-        ivNext = findViewById(R.id.iv_next_photo)
+        vpPhotos = findViewById(R.id.vp_photos)
         layoutTopBar = findViewById(R.id.layout_top_bar)
         layoutBottomBar = findViewById(R.id.layout_bottom_bar)
         tvCounter = findViewById(R.id.tv_viewer_counter)
@@ -206,51 +199,64 @@ class InAppGalleryActivity : AppCompatActivity() {
         btnRefreshPhoto.setOnClickListener { pickRandomPhotoAndScrollToIt() }
         findViewById<LinearLayout>(R.id.btn_action_share).setOnClickListener { shareCurrentPhoto() }
 
-        // Deslizamiento 1 a 1 ultra sensible con seguimiento amplificado
-        ivMain.onSingleTap = { toggleBarsVisibility() }
-        ivMain.swipeListener = object : ZoomableImageView.SwipeListener {
-            override fun onTouchDown() {
-                finishPendingSlideImmediately()
-                mainSwipeOffsetX = 0f
-                rvFilmstrip.stopScroll()
-                isProgrammaticFastJump = false
-            }
-
-            override fun onSwipeDrag(dx: Float) {
-                val boostedDx = dx * 1.25f
-                val atStartEdge = currentIndex <= 0 && (mainSwipeOffsetX + boostedDx) > 0f
-                val atEndEdge = currentIndex >= photoIds.lastIndex && (mainSwipeOffsetX + boostedDx) < 0f
-                val dampedDx = if (atStartEdge || atEndEdge) boostedDx * 0.22f else boostedDx
-                mainSwipeOffsetX += dampedDx
-                positionThreePanes(mainSwipeOffsetX)
-            }
-
-            override fun onSwipeRelease(velocityX: Float) {
-                val w = pageSpanPx()
-                // Ultra sensible: basta con mover apenas un 3% del ancho (~11dp) o un roce suave (75 px/s)
-                val distThreshold = w * 0.03f
-                val velThreshold = 75f
-
-                val goNext = currentIndex < photoIds.lastIndex &&
-                    ((mainSwipeOffsetX < -distThreshold && velocityX <= 70f) || velocityX < -velThreshold)
-                val goPrev = currentIndex > 0 &&
-                    ((mainSwipeOffsetX > distThreshold && velocityX >= -70f) || velocityX > velThreshold)
-
-                when {
-                    goNext -> animateCommitToNeighbor(currentIndex + 1, toNext = true)
-                    goPrev -> animateCommitToNeighbor(currentIndex - 1, toNext = false)
-                    else -> animateCancelSwipeBack()
-                }
-            }
+        // Configurar ViewPager2 nativo 1:1 (0 margen entre fotos, respuesta sensible y ±2 páginas montadas en GPU)
+        pagerAdapter = PhotoPagerAdapter()
+        vpPhotos.adapter = pagerAdapter
+        vpPhotos.offscreenPageLimit = 2
+        (vpPhotos.getChildAt(0) as? RecyclerView)?.apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            itemAnimator = null
+            // Sensibilidad táctil directa (mitad del umbral pesado por defecto de ViewPager2)
+            setScrollingTouchSlop(RecyclerView.TOUCH_SLOP_DEFAULT)
         }
 
-        // Tira inferior rápida con inercia calibrada
+        vpPhotos.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageScrollStateChanged(state: Int) {
+                if (state == ViewPager2.SCROLL_STATE_DRAGGING) {
+                    // El usuario tomó el control desde la foto principal -> frenar cualquier inercia de la tira
+                    isUserTouchingFilmstrip = false
+                    isProgrammaticFastJump = false
+                    isFastFilmstripMotion = false
+                    rvFilmstrip.stopScroll()
+                }
+            }
+
+            override fun onPageSelected(position: Int) {
+                if (position !in photoIds.indices) return
+                // Resetear zoom en páginas que dejaron de ser la actual
+                for (holder in activePageHolders) {
+                    if (holder.bindingAdapterPosition != position) {
+                        holder.imageView.resetZoom()
+                    }
+                }
+                if (suppressPagerCallback) return
+
+                currentIndex = position
+                updateCounterText()
+                updateActionButtonsState()
+                scheduleMetaRefresh()
+                updateSlidingWindowPreload(position)
+                scrollFilmstripToCenter(position, smooth = true)
+            }
+        })
+
+        // Configurar tira inferior rápida con inercia calibrada
         stripLayoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         filmstripAdapter = FilmstripAdapter()
         rvFilmstrip.layoutManager = stripLayoutManager
         rvFilmstrip.itemAnimator = null
         rvFilmstrip.setHasFixedSize(true)
         rvFilmstrip.adapter = filmstripAdapter
+
+        rvFilmstrip.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    isUserTouchingFilmstrip = true
+                    isProgrammaticFastJump = false
+                }
+                return false
+            }
+        })
 
         val snappyHelper = object : LinearSnapHelper() {
             override fun createScroller(layoutManager: RecyclerView.LayoutManager): RecyclerView.SmoothScroller? {
@@ -279,19 +285,15 @@ class InAppGalleryActivity : AppCompatActivity() {
         rvFilmstrip.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 updateStripVisualEmphasis()
-                if (suppressCenterDetect) return
+                if (suppressFilmstripDetect) return
+                if (!isUserTouchingFilmstrip && !isProgrammaticFastJump) return
 
-                val fastInertialMotion = isProgrammaticFastJump ||
+                isFastFilmstripMotion = isProgrammaticFastJump ||
                     (recyclerView.scrollState == RecyclerView.SCROLL_STATE_SETTLING && abs(dx) > dpToPx(8f))
 
                 val p = findCenterPosition()
                 if (p >= 0 && p != currentIndex) {
-                    finishPendingSlideImmediately()
-                    showPhotoAt(
-                        position = p,
-                        loadFullRes = !fastInertialMotion,
-                        preloadNeighbors = !fastInertialMotion
-                    )
+                    syncMainPagerFromFilmstrip(p, loadFullNow = !isFastFilmstripMotion)
                 }
 
                 if (!isProgrammaticFastJump && recyclerView.scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
@@ -313,16 +315,17 @@ class InAppGalleryActivity : AppCompatActivity() {
                     slowTailFrames = 0
                 }
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    val wasFilmstripDriven = isUserTouchingFilmstrip || isProgrammaticFastJump
                     val wasJump = isProgrammaticFastJump
+                    isUserTouchingFilmstrip = false
                     isProgrammaticFastJump = false
-                    if (!suppressCenterDetect) {
+                    isFastFilmstripMotion = false
+
+                    if (wasFilmstripDriven && !suppressFilmstripDetect) {
                         val p = findCenterPosition()
                         if (p >= 0) {
-                            showPhotoAt(
-                                position = p,
-                                loadFullRes = true,
-                                preloadNeighbors = true
-                            )
+                            syncMainPagerFromFilmstrip(p, loadFullNow = true)
+                            refreshBoundPagesWithFullRes()
                         }
                         if (!wasJump) {
                             snapToCenterFast()
@@ -331,10 +334,6 @@ class InAppGalleryActivity : AppCompatActivity() {
                 }
             }
         })
-
-        ivMain.doOnLayout {
-            resetThreePanesPositions()
-        }
 
         loadAlbumPhotos(initialMediaId)
     }
@@ -349,6 +348,7 @@ class InAppGalleryActivity : AppCompatActivity() {
         mainHandler.removeCallbacksAndMessages(null)
         bgExecutor.shutdownNow()
         stripThumbExecutor.shutdownNow()
+        activePageHolders.clear()
         windowBitmaps.clear()
     }
 
@@ -380,13 +380,12 @@ class InAppGalleryActivity : AppCompatActivity() {
                         if (bmp != null && workersAlive.get()) {
                             val anchorAfter = preloadAnchorIndex
                             if (anchorAfter >= 0 && abs(job.targetIndex - anchorAfter) > PRELOAD_RADIUS + 1) {
-                                // Quedó fuera de la ventana de ±10 mientras decodificaba -> liberar memoria
                                 bmp.recycle()
                             } else {
                                 windowBitmaps[job.mediaId] = bmp
                                 mainHandler.post {
                                     if (!isFinishing && !isDestroyed) {
-                                        applyDecodedBitmapIfMatching(job.mediaId, bmp)
+                                        deliverBitmapToActivePages(job.mediaId, bmp)
                                     }
                                 }
                             }
@@ -413,102 +412,48 @@ class InAppGalleryActivity : AppCompatActivity() {
         }
     }
 
-    private fun pageSpanPx(): Float {
-        return (ivMain.width.coerceAtLeast(resources.displayMetrics.widthPixels) + dpToPx(14f)).toFloat()
-    }
+    private fun syncMainPagerFromFilmstrip(targetPos: Int, loadFullNow: Boolean) {
+        if (targetPos !in photoIds.indices) return
+        currentIndex = targetPos
+        updateCounterText()
+        updateActionButtonsState()
 
-    private fun positionThreePanes(offsetX: Float) {
-        val span = pageSpanPx()
-        ivMain.translationX = offsetX
-        if (currentIndex > 0) {
-            if (ivPrev.visibility != View.VISIBLE) ivPrev.visibility = View.VISIBLE
-            ivPrev.translationX = -span + offsetX
-        } else {
-            ivPrev.visibility = View.INVISIBLE
-        }
+        suppressPagerCallback = true
+        vpPhotos.setCurrentItem(targetPos, false)
+        suppressPagerCallback = false
 
-        if (currentIndex in 0 until photoIds.lastIndex) {
-            if (ivNext.visibility != View.VISIBLE) ivNext.visibility = View.VISIBLE
-            ivNext.translationX = span + offsetX
-        } else {
-            ivNext.visibility = View.INVISIBLE
+        if (loadFullNow) {
+            scheduleMetaRefresh()
+            updateSlidingWindowPreload(targetPos)
         }
     }
 
-    private fun resetThreePanesPositions() {
-        mainSwipeOffsetX = 0f
-        ivMain.animate().cancel()
-        ivPrev.animate().cancel()
-        ivNext.animate().cancel()
-        positionThreePanes(0f)
-    }
-
-    private fun finishPendingSlideImmediately() {
-        val pending = pendingSlideTargetIndex
-        if (pending != -1) {
-            pendingSlideTargetIndex = -1
-            ivMain.animate().cancel()
-            ivPrev.animate().cancel()
-            ivNext.animate().cancel()
-            mainSwipeOffsetX = 0f
-            if (pending in photoIds.indices) {
-                showPhotoAt(pending, loadFullRes = true, preloadNeighbors = true)
-            } else {
-                resetThreePanesPositions()
-            }
-        }
-    }
-
-    private fun animateCommitToNeighbor(targetIndex: Int, toNext: Boolean) {
-        if (targetIndex !in photoIds.indices) {
-            animateCancelSwipeBack()
-            return
-        }
-        val span = pageSpanPx()
-        val endMainX = if (toNext) -span else span
-        val remainingRatio = (abs(endMainX - mainSwipeOffsetX) / span).coerceIn(0.20f, 1f)
-        val dur = (155f * remainingRatio).toLong().coerceAtLeast(65L)
-
-        pendingSlideTargetIndex = targetIndex
-        // Empezamos ya mismo a preparar la foto nueva del borde +10 / -10 mientras corre el deslizamiento
-        updateSlidingWindowPreload(targetIndex)
-        scrollToCenterOn(targetIndex, smooth = true)
-
-        ivMain.animate().cancel()
-        ivPrev.animate().cancel()
-        ivNext.animate().cancel()
-
-        ivMain.animate()
-            .translationX(endMainX)
-            .setDuration(dur)
-            .setInterpolator(slideInterpolator)
-            .start()
-
-        val incomingView = if (toNext) ivNext else ivPrev
-        incomingView.visibility = View.VISIBLE
-        incomingView.animate()
-            .translationX(0f)
-            .setDuration(dur)
-            .setInterpolator(slideInterpolator)
-            .withEndAction {
-                if (pendingSlideTargetIndex == targetIndex) {
-                    pendingSlideTargetIndex = -1
-                    showPhotoAt(targetIndex, loadFullRes = true, preloadNeighbors = true)
+    private fun refreshBoundPagesWithFullRes() {
+        for (holder in activePageHolders) {
+            val pos = holder.bindingAdapterPosition
+            if (pos in photoIds.indices) {
+                val id = photoIds[pos]
+                val full = windowBitmaps[id]
+                if (full != null && !full.isRecycled) {
+                    holder.imageView.setImageBitmap(full)
+                } else {
+                    enqueueWindowLoad(pos, id, abs(pos - currentIndex))
                 }
             }
-            .start()
+        }
     }
 
-    private fun animateCancelSwipeBack() {
-        val span = pageSpanPx()
-        mainSwipeOffsetX = 0f
-        ivMain.animate().translationX(0f).setDuration(130).setInterpolator(slideInterpolator).start()
-        if (currentIndex > 0) {
-            ivPrev.animate().translationX(-span).setDuration(130).setInterpolator(slideInterpolator).start()
+    private fun deliverBitmapToActivePages(mediaId: Long, bmp: Bitmap) {
+        for (holder in activePageHolders) {
+            if (holder.boundMediaId == mediaId) {
+                holder.imageView.setImageBitmap(bmp)
+            }
         }
-        if (currentIndex in 0 until photoIds.lastIndex) {
-            ivNext.animate().translationX(span).setDuration(130).setInterpolator(slideInterpolator).start()
-        }
+    }
+
+    private fun scheduleMetaRefresh() {
+        mainHandler.removeCallbacks(metaRunnable)
+        mainHandler.postDelayed(metaRunnable, 80L)
     }
 
     private fun openWidgetConfig() {
@@ -559,22 +504,34 @@ class InAppGalleryActivity : AppCompatActivity() {
                     handleBackNavigation()
                     return@post
                 }
-                suppressCenterDetect = true
+                suppressFilmstripDetect = true
+                suppressPagerCallback = true
+
                 appliedWidgetMediaId = widgetCurrentId
                 excludedInSession.clear()
                 excludedInSession.addAll(excludedSet)
                 photoIds.clear()
                 photoIds.addAll(list)
-                currentIndex = -1
+                currentIndex = startIdx
+
+                // Arrancar precarga inmediata de la foto actual y ±10 vecinas antes del primer swipe
+                updateSlidingWindowPreload(startIdx)
+
+                pagerAdapter.notifyDataSetChanged()
                 filmstripAdapter.notifyDataSetChanged()
+                vpPhotos.setCurrentItem(startIdx, false)
+
+                updateCounterText()
+                updateActionButtonsState()
+                scheduleMetaRefresh()
 
                 rvFilmstrip.doOnLayout {
                     applyStripPadding()
                     stripLayoutManager.scrollToPositionWithOffset(startIdx, 0)
                     rvFilmstrip.post {
                         updateStripVisualEmphasis()
-                        showPhotoAt(startIdx, loadFullRes = true, preloadNeighbors = true)
-                        rvFilmstrip.post { suppressCenterDetect = false }
+                        suppressPagerCallback = false
+                        suppressFilmstripDetect = false
                     }
                 }
             }
@@ -614,8 +571,8 @@ class InAppGalleryActivity : AppCompatActivity() {
         if (abs(dx) > 1) rvFilmstrip.smoothScrollBy(dx, 0)
     }
 
-    private fun scrollToCenterOn(position: Int, smooth: Boolean = true) {
-        suppressCenterDetect = true
+    private fun scrollFilmstripToCenter(position: Int, smooth: Boolean = true) {
+        suppressFilmstripDetect = true
         val child = stripLayoutManager.findViewByPosition(position)
         if (child != null) {
             val dx = ((child.left + child.right) / 2f - rvFilmstrip.width / 2f).roundToInt()
@@ -623,7 +580,7 @@ class InAppGalleryActivity : AppCompatActivity() {
         } else {
             stripLayoutManager.scrollToPositionWithOffset(position, 0)
         }
-        rvFilmstrip.postDelayed({ suppressCenterDetect = false }, if (smooth) 200L else 35L)
+        rvFilmstrip.postDelayed({ suppressFilmstripDetect = false }, if (smooth) 200L else 35L)
     }
 
     private fun updateStripVisualEmphasis() {
@@ -644,127 +601,21 @@ class InAppGalleryActivity : AppCompatActivity() {
         }
     }
 
-    private fun showPhotoAt(
-        position: Int,
-        loadFullRes: Boolean = true,
-        preloadNeighbors: Boolean = true
-    ) {
-        if (position !in photoIds.indices) return
-        currentIndex = position
-        val id = photoIds[position]
-        updateCounterText()
-        updateActionButtonsState()
-
-        bindPhotoToView(ivMain, position, id, distancePriority = 0, requestFullIfMissing = loadFullRes)
-        bindSidePanes(position, requestFullIfMissing = loadFullRes)
-        resetThreePanesPositions()
-
-        mainHandler.removeCallbacks(metaRunnable)
-        if (loadFullRes) {
-            mainHandler.postDelayed(metaRunnable, 80L)
-        }
-
-        if (preloadNeighbors) {
-            updateSlidingWindowPreload(position)
-        }
-    }
-
-    private fun bindSidePanes(centerPos: Int, requestFullIfMissing: Boolean) {
-        val prevPos = centerPos - 1
-        if (prevPos >= 0) {
-            val prevId = photoIds[prevPos]
-            bindPhotoToView(ivPrev, prevPos, prevId, distancePriority = 1, requestFullIfMissing = requestFullIfMissing)
-        } else {
-            ivPrev.setImageDrawable(null)
-        }
-
-        val nextPos = centerPos + 1
-        if (nextPos <= photoIds.lastIndex) {
-            val nextId = photoIds[nextPos]
-            bindPhotoToView(ivNext, nextPos, nextId, distancePriority = 1, requestFullIfMissing = requestFullIfMissing)
-        } else {
-            ivNext.setImageDrawable(null)
-        }
-    }
-
-    private fun bindPhotoToView(
-        targetView: ImageView,
-        position: Int,
-        mediaId: Long,
-        distancePriority: Int,
-        requestFullIfMissing: Boolean
-    ) {
-        val full = windowBitmaps[mediaId]
-        if (full != null && !full.isRecycled) {
-            targetView.setImageBitmap(full)
-            return
-        }
-
-        val thumb = stripThumbCache.get(mediaId)
-        if (thumb != null && !thumb.isRecycled) {
-            targetView.setImageBitmap(thumb)
-        } else {
-            targetView.setImageDrawable(null)
-            if (!stripThumbExecutor.isShutdown) {
-                val appCtx = applicationContext
-                stripThumbExecutor.execute {
-                    val bmp = ImageUtils.loadThumbnail(appCtx, mediaId, 220)
-                    if (bmp != null) {
-                        stripThumbCache.put(mediaId, bmp)
-                        mainHandler.post {
-                            if (!isFinishing && !isDestroyed && windowBitmaps[mediaId] == null) {
-                                applyDecodedBitmapIfMatching(mediaId, bmp)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (requestFullIfMissing) {
-            enqueueWindowLoad(position, mediaId, distancePriority)
-        }
-    }
-
-    private fun applyDecodedBitmapIfMatching(mediaId: Long, bmp: Bitmap) {
-        val curIdx = currentIndex
-        if (curIdx in photoIds.indices && photoIds[curIdx] == mediaId) {
-            ivMain.setImageBitmap(bmp)
-        }
-        val prevIdx = curIdx - 1
-        if (prevIdx in photoIds.indices && photoIds[prevIdx] == mediaId) {
-            ivPrev.setImageBitmap(bmp)
-        }
-        val nextIdx = curIdx + 1
-        if (nextIdx in photoIds.indices && photoIds[nextIdx] == mediaId) {
-            ivNext.setImageBitmap(bmp)
-        }
-    }
-
-    /**
-     * Mantiene exactamente la ventana `[centerIdx - 10 .. centerIdx + 10]` en RAM:
-     * 1. Descarga de `windowBitmaps` las imágenes que quedaron a más de 10 posiciones de distancia
-     *    (exceptuando las 3 en pantalla `currentIndex - 1 .. currentIndex + 1`).
-     * 2. Limpia tareas viejas de la cola y encola por orden estricto de distancia (`0`, `+1`, `-1`, ..., `±10`)
-     *    cualquier foto de la ventana que todavía no esté cargada.
-     */
     private fun updateSlidingWindowPreload(centerIdx: Int) {
         if (!workersAlive.get() || photoIds.isEmpty() || centerIdx !in photoIds.indices) return
         preloadAnchorIndex = centerIdx
 
         val lo = max(0, centerIdx - PRELOAD_RADIUS)
         val hi = min(photoIds.lastIndex, centerIdx + PRELOAD_RADIUS)
-        val keepIds = HashSet<Long>((hi - lo + 5).coerceAtLeast(8))
+        val keepIds = HashSet<Long>((hi - lo + 6).coerceAtLeast(8))
         for (i in lo..hi) {
             keepIds.add(photoIds[i])
         }
-        // Nunca descargar una imagen que todavía esté visible en uno de los 3 paneles activos
-        val cur = currentIndex
-        for (visIdx in (cur - 1)..(cur + 1)) {
-            if (visIdx in photoIds.indices) keepIds.add(photoIds[visIdx])
+        // Proteger las páginas actualmente montadas en ViewPager2
+        for (holder in activePageHolders) {
+            if (holder.boundMediaId > 0L) keepIds.add(holder.boundMediaId)
         }
 
-        // iv. Descargar las fotos que ya quedaron fuera del radio de ±10
         val iter = windowBitmaps.entries.iterator()
         while (iter.hasNext()) {
             val entry = iter.next()
@@ -773,7 +624,6 @@ class InAppGalleryActivity : AppCompatActivity() {
             }
         }
 
-        // Reordenar la cola pendiente priorizando desde centerIdx hacia afuera
         val staleJobs = preloadQueue.filter { abs(it.targetIndex - centerIdx) > PRELOAD_RADIUS }
         for (sj in staleJobs) {
             if (preloadQueue.remove(sj)) {
@@ -907,7 +757,6 @@ class InAppGalleryActivity : AppCompatActivity() {
 
     private fun pickRandomPhotoAndScrollToIt() {
         if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
-        finishPendingSlideImmediately()
 
         val candidates = photoIds.indices.filter { idx ->
             idx != currentIndex && photoIds[idx] !in excludedInSession
@@ -925,8 +774,9 @@ class InAppGalleryActivity : AppCompatActivity() {
         appliedWidgetMediaId = targetMediaId
         PhotoWidgetProvider.setSpecificPhotoAsync(this, appWidgetId, targetMediaId)
 
-        // Precargar únicamente el destino y sus ±10 vecinas mientras viaja el scroll
+        // Precargar únicamente el destino y sus ±10 vecinas mientras viaja el scroll de la tira
         isProgrammaticFastJump = true
+        isFastFilmstripMotion = true
         updateSlidingWindowPreload(targetIdx)
 
         animateFastFilmstripTo(targetIdx)
@@ -937,15 +787,16 @@ class InAppGalleryActivity : AppCompatActivity() {
         if (targetIdx !in photoIds.indices) return
         rvFilmstrip.stopScroll()
         isProgrammaticFastJump = true
+        isFastFilmstripMotion = true
 
         val dist = targetIdx - currentIndex
         val maxSpan = 26
         if (abs(dist) > maxSpan) {
             val launchFrom = (targetIdx - if (dist > 0) 24 else -24).coerceIn(0, photoIds.lastIndex)
-            suppressCenterDetect = true
+            suppressFilmstripDetect = true
             stripLayoutManager.scrollToPositionWithOffset(launchFrom, 0)
             rvFilmstrip.post {
-                suppressCenterDetect = false
+                suppressFilmstripDetect = false
                 startCenteredFastScroller(targetIdx)
             }
         } else {
@@ -1071,6 +922,99 @@ class InAppGalleryActivity : AppCompatActivity() {
         ).roundToInt()
     }
 
+    // =========================================================================
+    // PAGINADOR NATIVO 1:1 (ViewPager2)
+    // =========================================================================
+    private inner class PhotoPagerAdapter :
+        RecyclerView.Adapter<PhotoPagerAdapter.PageHolder>() {
+
+        init {
+            setHasStableIds(true)
+        }
+
+        override fun getItemId(position: Int): Long = photoIds[position]
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder {
+            val view = LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_viewer_page, parent, false)
+            return PageHolder(view)
+        }
+
+        override fun onBindViewHolder(holder: PageHolder, position: Int) {
+            activePageHolders.add(holder)
+            holder.bind(position, photoIds[position])
+        }
+
+        override fun onViewAttachedToWindow(holder: PageHolder) {
+            super.onViewAttachedToWindow(holder)
+            activePageHolders.add(holder)
+            val id = holder.boundMediaId
+            if (id > 0L) {
+                val full = windowBitmaps[id]
+                if (full != null && !full.isRecycled) {
+                    holder.imageView.setImageBitmap(full)
+                }
+            }
+        }
+
+        override fun onViewRecycled(holder: PageHolder) {
+            super.onViewRecycled(holder)
+            activePageHolders.remove(holder)
+            holder.boundMediaId = -1L
+            holder.imageView.setImageDrawable(null)
+        }
+
+        override fun getItemCount(): Int = photoIds.size
+
+        inner class PageHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+            val imageView: ZoomableImageView = itemView.findViewById(R.id.iv_page_photo)
+            var boundMediaId: Long = -1L
+
+            init {
+                imageView.onSingleTap = { toggleBarsVisibility() }
+            }
+
+            fun bind(position: Int, mediaId: Long) {
+                boundMediaId = mediaId
+                imageView.resetZoom()
+
+                val full = windowBitmaps[mediaId]
+                if (full != null && !full.isRecycled) {
+                    imageView.setImageBitmap(full)
+                    return
+                }
+
+                val thumb = stripThumbCache.get(mediaId)
+                if (thumb != null && !thumb.isRecycled) {
+                    imageView.setImageBitmap(thumb)
+                } else {
+                    imageView.setImageDrawable(null)
+                    if (!stripThumbExecutor.isShutdown) {
+                        val appCtx = itemView.context.applicationContext
+                        stripThumbExecutor.execute {
+                            val bmp = ImageUtils.loadThumbnail(appCtx, mediaId, 220)
+                            if (bmp != null) {
+                                stripThumbCache.put(mediaId, bmp)
+                                mainHandler.post {
+                                    if (!isFinishing && !isDestroyed && boundMediaId == mediaId && windowBitmaps[mediaId] == null) {
+                                        imageView.setImageBitmap(bmp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!isFastFilmstripMotion) {
+                    enqueueWindowLoad(position, mediaId, abs(position - currentIndex))
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // TIRA INFERIOR DE MINIATURAS
+    // =========================================================================
     private inner class FilmstripAdapter :
         RecyclerView.Adapter<FilmstripAdapter.StripHolder>() {
 
@@ -1106,7 +1050,7 @@ class InAppGalleryActivity : AppCompatActivity() {
                                 mainHandler.post {
                                     if (img.tag == mediaId) img.setImageBitmap(bmp)
                                     if (windowBitmaps[mediaId] == null) {
-                                        applyDecodedBitmapIfMatching(mediaId, bmp)
+                                        deliverBitmapToActivePages(mediaId, bmp)
                                     }
                                 }
                             }
@@ -1117,9 +1061,7 @@ class InAppGalleryActivity : AppCompatActivity() {
                 card.setOnClickListener {
                     val pos = bindingAdapterPosition
                     if (pos != RecyclerView.NO_POSITION) {
-                        finishPendingSlideImmediately()
-                        showPhotoAt(pos, loadFullRes = true, preloadNeighbors = true)
-                        scrollToCenterOn(pos, smooth = true)
+                        vpPhotos.setCurrentItem(pos, true)
                     }
                 }
             }

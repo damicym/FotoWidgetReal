@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Consultar manualmente si hay una nueva release en GitHub -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Permiso para leer fotos en Android 13+ -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <!-- Permiso para leer fotos en Android 8 - 12 -->

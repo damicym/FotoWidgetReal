@@ -4,26 +4,9 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <!-- Fotos adyacentes ya cargadas a tamaño completo para deslizar sin fondo negro vacío -->
-    <ImageView
-        android:id="@+id/iv_prev_photo"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:contentDescription="@null"
-        android:scaleType="fitCenter"
-        android:visibility="invisible" />
-
-    <ImageView
-        android:id="@+id/iv_next_photo"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:contentDescription="@null"
-        android:scaleType="fitCenter"
-        android:visibility="invisible" />
-
-    <!-- Foto actual con zoom de 2 dedos y deslizamiento sensible 1 a 1 -->
-    <com.damian.fotowidget.ZoomableImageView
-        android:id="@+id/iv_main_photo"
+    <!-- Paginador nativo 1:1 sin margen negro entre fotos y con páginas vecinas precargadas -->
+    <androidx.viewpager2.widget.ViewPager2
+        android:id="@+id/vp_photos"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
