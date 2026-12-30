@@ -418,6 +418,7 @@ class WidgetConfigActivity : AppCompatActivity() {
             30 -> chipGroupInterval.check(R.id.chip_30m)
             60 -> chipGroupInterval.check(R.id.chip_60m)
             360 -> chipGroupInterval.check(R.id.chip_360m)
+            1440 -> chipGroupInterval.check(R.id.chip_1440m)
             0 -> {
                 chipGroupInterval.check(R.id.chip_manual)
                 cardAlignClock.visibility = View.GONE
@@ -700,6 +701,7 @@ class WidgetConfigActivity : AppCompatActivity() {
             R.id.chip_30m -> 30
             R.id.chip_60m -> 60
             R.id.chip_360m -> 360
+            R.id.chip_1440m -> 1440
             R.id.chip_manual -> 0
             R.id.chip_custom -> {
                 val parsed = etCustomMinutes.text?.toString()?.trim()?.toIntOrNull()

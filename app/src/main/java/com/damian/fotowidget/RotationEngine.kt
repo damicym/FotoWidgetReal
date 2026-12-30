@@ -49,25 +49,35 @@ object RotationEngine {
         zone: ZoneId = ZoneId.systemDefault()
     ): Long {
         if (intervalMinutes <= 0) return 0L
-        val intervalMs = intervalMinutes.coerceAtLeast(1) * 60_000L
+        val intervalMs = intervalMinutes.toLong().coerceAtLeast(1L) * 60_000L
         if (!alignToClock) {
             return nowMillis + intervalMs
         }
 
-        val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zone)
-        val startOfDayMillis = nowZdt.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
-
-        val elapsedToday = (nowMillis - startOfDayMillis).coerceAtLeast(0L)
-        var nextTrigger = startOfDayMillis + ((elapsedToday / intervalMs) + 1L) * intervalMs
-
-        // El margen extra solo se aplica en la inicialización / cambio manual (ej. si inicializás
-        // a las 15:04:40 con múltiplos de 5m, espera a 15:10:00 para que veas la primera foto).
-        // En el ciclo continuo normal solo usamos 2s para evitar doble disparo si el timer entra 1s antes.
         val minLeadMs = if (isInitialSetup) {
             minOf(intervalMs / 3L, 60_000L).coerceAtLeast(15_000L)
         } else {
             2_000L
         }
+
+        val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zone)
+
+        // Para múltiplos de 24 horas (1440 min), alinear exactamente a la medianoche local (00:00:00)
+        // respetando cambios de huso/DST.
+        if (intervalMinutes >= 1440 && intervalMinutes % 1440 == 0) {
+            val stepDays = (intervalMinutes / 1440).toLong()
+            var targetDate = nowZdt.toLocalDate().plusDays(stepDays)
+            var nextTrigger = targetDate.atStartOfDay(zone).toInstant().toEpochMilli()
+            if (nextTrigger - nowMillis < minLeadMs) {
+                targetDate = targetDate.plusDays(stepDays)
+                nextTrigger = targetDate.atStartOfDay(zone).toInstant().toEpochMilli()
+            }
+            return nextTrigger
+        }
+
+        val startOfDayMillis = nowZdt.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+        val elapsedToday = (nowMillis - startOfDayMillis).coerceAtLeast(0L)
+        var nextTrigger = startOfDayMillis + ((elapsedToday / intervalMs) + 1L) * intervalMs
 
         if (nextTrigger - nowMillis < minLeadMs) {
             nextTrigger += intervalMs
@@ -82,7 +92,7 @@ object RotationEngine {
         return if (state.nextScheduledMillis > 0L) {
             nowMillis + toleranceMs >= state.nextScheduledMillis
         } else {
-            (nowMillis - state.lastUpdatedMillis) >= state.intervalMinutes * 60_000L
+            (nowMillis - state.lastUpdatedMillis) >= state.intervalMinutes.toLong() * 60_000L
         }
     }
 

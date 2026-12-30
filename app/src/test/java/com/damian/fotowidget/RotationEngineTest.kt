@@ -166,4 +166,63 @@ class RotationEngineTest {
         assertFalse(duplicateBroadcastPlan.shouldRotatePhoto)
         assertEquals(ts(15, 10, 0), duplicateBroadcastPlan.nextTriggerMillis)
     }
+
+    @Test
+    fun `24h interval without clock alignment schedules exact 24 hours ahead`() {
+        val now = ts(16, 20, 15)
+        val next = RotationEngine.computeNextTriggerMillis(
+            nowMillis = now,
+            intervalMinutes = 1440,
+            alignToClock = false,
+            isInitialSetup = true,
+            zone = zone
+        )
+        val expectedTomorrow = LocalDateTime.of(2026, 12, 15, 16, 20, 15)
+            .atZone(zone)
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(expectedTomorrow, next)
+    }
+
+    @Test
+    fun `24h interval with clock alignment triggers at local midnight every day`() {
+        val nowAfternoon = ts(16, 20, 0)
+        val midnightTomorrow = LocalDateTime.of(2026, 12, 15, 0, 0, 0)
+            .atZone(zone)
+            .toInstant()
+            .toEpochMilli()
+        val midnightDayAfter = LocalDateTime.of(2026, 12, 16, 0, 0, 0)
+            .atZone(zone)
+            .toInstant()
+            .toEpochMilli()
+
+        val first = RotationEngine.computeNextTriggerMillis(
+            nowMillis = nowAfternoon,
+            intervalMinutes = 1440,
+            alignToClock = true,
+            isInitialSetup = true,
+            zone = zone
+        )
+        assertEquals(midnightTomorrow, first)
+
+        // Si se inicializa a las 23:59:30 (< 60s para medianoche), espera a la medianoche siguiente
+        val nearMidnightInit = RotationEngine.computeNextTriggerMillis(
+            nowMillis = ts(23, 59, 30),
+            intervalMinutes = 1440,
+            alignToClock = true,
+            isInitialSetup = true,
+            zone = zone
+        )
+        assertEquals(midnightDayAfter, nearMidnightInit)
+
+        // Cuando dispara a las 00:00:00.050 del día siguiente, programa las 00:00:00 del subsiguiente
+        val afterTrigger = RotationEngine.computeNextTriggerMillis(
+            nowMillis = midnightTomorrow + 50L,
+            intervalMinutes = 1440,
+            alignToClock = true,
+            isInitialSetup = false,
+            zone = zone
+        )
+        assertEquals(midnightDayAfter, afterTrigger)
+    }
 }

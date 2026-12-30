@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.format.DateUtils
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.ImageView
@@ -54,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
     private val shortTimeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val dayTimeFormat = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -270,12 +272,25 @@ class MainActivity : AppCompatActivity() {
             tvInterval.text = formatInterval(cfg.intervalMinutes, cfg.alignToClock)
 
             val lastPart = if (cfg.lastUpdatedMillis > 0L) {
-                "Último: ${timeFormat.format(Date(cfg.lastUpdatedMillis))}"
+                val formattedLast = if (DateUtils.isToday(cfg.lastUpdatedMillis)) {
+                    timeFormat.format(Date(cfg.lastUpdatedMillis))
+                } else {
+                    dayTimeFormat.format(Date(cfg.lastUpdatedMillis))
+                }
+                "Último: $formattedLast"
             } else {
                 "Sin foto cargada"
             }
             val nextPart = if (cfg.intervalMinutes > 0 && cfg.nextScheduledMillis > System.currentTimeMillis()) {
-                " · Próximo: ${shortTimeFormat.format(Date(cfg.nextScheduledMillis))}"
+                val formattedNext = when {
+                    DateUtils.isToday(cfg.nextScheduledMillis) ->
+                        shortTimeFormat.format(Date(cfg.nextScheduledMillis))
+                    DateUtils.isToday(cfg.nextScheduledMillis - 86_400_000L) ->
+                        "mañana ${shortTimeFormat.format(Date(cfg.nextScheduledMillis))}"
+                    else ->
+                        dayTimeFormat.format(Date(cfg.nextScheduledMillis))
+                }
+                " · Próximo: $formattedNext"
             } else {
                 ""
             }
